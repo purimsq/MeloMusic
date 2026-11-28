@@ -149,10 +149,12 @@ class AuthService {
       Storage.setRecentHistoryFromCloud(data.recentActivity);
     }
 
+    const hasPlaylistTracks = Array.isArray(data.playlists) &&
+      data.playlists.some(pl => Array.isArray(pl?.tracks) && pl.tracks.length > 0);
     const hasReturningLibrary =
       artists.length >= 3 ||
       (Array.isArray(data.likedSongs) && data.likedSongs.length > 0) ||
-      (Array.isArray(data.playlists) && data.playlists.length > 0) ||
+      hasPlaylistTracks ||
       (Array.isArray(data.recentActivity) && data.recentActivity.length > 0);
 
     if (hasReturningLibrary) {

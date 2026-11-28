@@ -444,6 +444,9 @@ class AudioEngine {
   notifyNativeBridge(isPlaying = this.isPlaying) {
     if (typeof window !== 'undefined' && window.AndroidMusicBridge) {
       try {
+        if (typeof window.AndroidMusicBridge.setPlaybackActive === 'function') {
+          window.AndroidMusicBridge.setPlaybackActive(Boolean(isPlaying && !this.userRequestedPause));
+        }
         if (typeof window.AndroidMusicBridge.syncPlaybackSource === 'function') {
           window.AndroidMusicBridge.syncPlaybackSource(this.activeSource);
         }
@@ -1845,6 +1848,9 @@ class AudioEngine {
   async loadTrack(track, autoPlay = true, buildSmartQueue = true, { resumeTime = 0 } = {}) {
     if (!track) return;
     this.userRequestedPause = false;
+    if (autoPlay && typeof window !== 'undefined' && window.AndroidMusicBridge?.setPlaybackActive) {
+      try { window.AndroidMusicBridge.setPlaybackActive(true); } catch {}
+    }
     this._restoredUnloadedTrack = false;
     track.cover = getTrackArtworkUrl(track);
     this.currentTrack = track;
@@ -2221,6 +2227,9 @@ class AudioEngine {
 
   clearPlaybackState() {
     this.pause();
+    if (typeof window !== 'undefined' && window.AndroidMusicBridge?.setPlaybackActive) {
+      try { window.AndroidMusicBridge.setPlaybackActive(false); } catch {}
+    }
     this.stopYouTubeProgressTracker();
     this.stopNativeProgressTracker();
     try {
@@ -2275,6 +2284,9 @@ class AudioEngine {
   async play() {
     if (!this.currentTrack && this.queue.length === 0) return;
     this.userRequestedPause = false;
+    if (typeof window !== 'undefined' && window.AndroidMusicBridge?.setPlaybackActive) {
+      try { window.AndroidMusicBridge.setPlaybackActive(true); } catch {}
+    }
     this.bgAudio.play().catch(() => {});
     this.notifyNativeBridge(true);
     if (!this.currentTrack && this.queue.length > 0) {
@@ -2343,6 +2355,9 @@ class AudioEngine {
 
   pause() {
     this.userRequestedPause = true;
+    if (typeof window !== 'undefined' && window.AndroidMusicBridge?.setPlaybackActive) {
+      try { window.AndroidMusicBridge.setPlaybackActive(false); } catch {}
+    }
     this.notifyNativeBridge(false);
     this.savePlaybackSessionState();
     try { this.bgAudio.pause(); } catch (e) {}

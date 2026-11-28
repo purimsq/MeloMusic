@@ -3,7 +3,6 @@ import './style.css';
 import { Icons } from './ui/icons.js';
 import { audioEngine } from './services/audioEngine.js';
 import { DEFAULT_FALLBACK_COVER } from './data/samples.js';
-import { generateCuratedMixes } from './data/mixGenerator.js';
 import { getTrackArtworkUrl } from './services/artworkService.js';
 
 // Views
@@ -20,7 +19,6 @@ import { renderArtistView } from './ui/artistView.js';
 import { renderAlbumView } from './ui/albumView.js';
 import { renderRecentView } from './ui/recentView.js';
 import { renderManageArtistsView } from './ui/manageArtistsView.js';
-import { ARTISTS } from './data/artists.js';
 
 // Modals & Sheets
 import { renderLyricsModal } from './ui/lyricsModal.js';
@@ -47,7 +45,6 @@ class App {
     this.manageArtistsApi = null;
     this.overlayStack = [];
 
-    this.initTestNavBar();
     this.initLayout();
     this.initComponents();
     this.initGlobalEvents();
@@ -208,10 +205,12 @@ class App {
     this.authModal = renderAuthModal(this.authContainer, {
       onAuthSuccess: (profile) => {
         const favs = Storage.getFavoriteArtists();
-        const hasSavedMusic = Storage.getLikedSongs().length > 0 || Storage.getPlaylists().length > 0 || Storage.getRecentHistory().length > 0;
+        const playlists = Storage.getPlaylists();
+        const hasPlaylistTracks = Array.isArray(playlists) && playlists.some(pl => Array.isArray(pl?.tracks) && pl.tracks.length > 0);
+        const hasSavedMusic = Storage.getLikedSongs().length > 0 || hasPlaylistTracks || Storage.getRecentHistory().length > 0;
         const alreadyOnboarded = Storage.hasCompletedOnboarding() ||
-          (favs && favs.length >= 3) ||
-          (profile?.favoriteArtists && profile.favoriteArtists.length >= 3) ||
+          (Array.isArray(favs) && favs.length >= 3) ||
+          (Array.isArray(profile?.favoriteArtists) && profile.favoriteArtists.length >= 3) ||
           hasSavedMusic;
 
         if (alreadyOnboarded) {
@@ -1241,112 +1240,6 @@ class App {
     });
   }
 
-  /**
-   * Compact Bottom-Right Testing Navigation Bar for jumping directly to any screen/modal
-   */
-  initTestNavBar() {
-    if (document.getElementById('muse-test-nav-bar')) return;
-
-    const bar = document.createElement('div');
-    bar.id = 'muse-test-nav-bar';
-    bar.className = 'muse-test-nav-bar';
-    bar.innerHTML = `
-      <div class="muse-test-nav-items" id="muse-test-nav-items">
-        <button type="button" class="muse-test-btn" data-page="onboarding">Onboard</button>
-        <button type="button" class="muse-test-btn" data-page="auth">Auth</button>
-        <button type="button" class="muse-test-btn" data-page="artists">Artists</button>
-        <button type="button" class="muse-test-btn" data-page="setup">Setup</button>
-        <button type="button" class="muse-test-btn" data-page="home">Home</button>
-        <button type="button" class="muse-test-btn" data-page="profile">Profile</button>
-        <button type="button" class="muse-test-btn" data-page="artist">Artist</button>
-        <button type="button" class="muse-test-btn" data-page="recent">Recent</button>
-        <button type="button" class="muse-test-btn" data-page="search">Search</button>
-        <button type="button" class="muse-test-btn" data-page="library">Library</button>
-        <button type="button" class="muse-test-btn" data-page="playlist">Playlist</button>
-        <button type="button" class="muse-test-btn" data-page="player">Player</button>
-        <button type="button" class="muse-test-btn" data-page="lyrics">Lyrics</button>
-        <button type="button" class="muse-test-btn" data-page="eq">EQ</button>
-        <button type="button" class="muse-test-btn" data-page="queue">Queue</button>
-      </div>
-      <button type="button" class="muse-test-toggle" id="muse-test-toggle" title="Toggle Test Nav Bar">Hide ▼</button>
-    `;
-
-    const closeAllModalsAndPlayer = () => {
-      this.queueModal?.close();
-      this.lyricsModal?.close();
-      this.equalizerModal?.close();
-      this.authModal?.close(false);
-      if (this.isPlayerOpen) this.closePlayer(false);
-      if (this.isManageArtistsViewOpen) this.closeManageArtistsView(false);
-      if (this.isPlaylistViewOpen) this.closePlaylistView();
-      if (this.isProfileViewOpen) this.closeProfileView(false);
-      if (this.isAlbumViewOpen) this.closeAlbumView(false);
-      if (this.isArtistViewOpen) this.closeArtistView(false);
-      if (this.isRecentViewOpen) this.closeRecentView(false);
-    };
-
-    const itemsWrap = bar.querySelector('#muse-test-nav-items');
-    const toggleBtn = bar.querySelector('#muse-test-toggle');
-
-    toggleBtn?.addEventListener('click', () => {
-      bar.classList.toggle('collapsed');
-      toggleBtn.textContent = bar.classList.contains('collapsed') ? 'Pages ▲' : 'Hide ▼';
-    });
-
-    itemsWrap?.querySelectorAll('.muse-test-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const page = btn.dataset.page;
-        itemsWrap.querySelectorAll('.muse-test-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-
-        closeAllModalsAndPlayer();
-
-        if (page === 'onboarding') {
-          this.navigateTo('onboarding', false);
-        } else if (page === 'auth') {
-          this.navigateTo('onboarding', false);
-          this.authModal.open('signup');
-        } else if (page === 'artists') {
-          this.navigateTo('artist-select', false);
-        } else if (page === 'setup') {
-          this.startSetupLoading();
-        } else if (page === 'home' || page === 'search' || page === 'library') {
-          this.navigateTo(page, false);
-        } else if (page === 'profile') {
-          this.navigateTo('home', false);
-          this.openProfile({ openEq: false, pushHistory: false });
-        } else if (page === 'artist') {
-          this.navigateTo('home', false);
-          this.openArtist(ARTISTS[0], false);
-        } else if (page === 'recent') {
-          this.navigateTo('home', false);
-          this.openRecent(false);
-        } else if (page === 'playlist') {
-          this.navigateTo('home', false);
-          const mixes = generateCuratedMixes(Storage.getFavoriteArtists());
-          if (mixes && mixes[0]) this.openPlaylist(mixes[0], false);
-        } else if (page === 'player') {
-          this.navigateTo('home', false);
-          this.openPlayer(false);
-        } else if (page === 'lyrics') {
-          this.navigateTo('home', false);
-          this.openPlayer(false);
-          this.bottomNav.style.display = 'none';
-          this.lyricsModal.open();
-        } else if (page === 'eq') {
-          this.navigateTo('home', false);
-          this.openProfile({ openEq: true, pushHistory: false });
-        } else if (page === 'queue') {
-          this.navigateTo('home', false);
-          this.openPlayer(false);
-          this.openQueueModal(false);
-        }
-      });
-    });
-
-    document.body.appendChild(bar);
-  }
-
   resetAllScroll() {
     window.scrollTo(0, 0);
     if (document.body) document.body.scrollTop = 0;
@@ -1630,6 +1523,19 @@ window.addEventListener('unhandledrejection', (event) => {
   event.preventDefault();
 });
 
+function dismissLaunchSplash() {
+  const splash = document.getElementById('muse-launch-splash');
+  if (!splash) return;
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      splash.classList.add('is-leaving');
+      setTimeout(() => {
+        try { splash.remove(); } catch {}
+      }, 420);
+    }, 550);
+  });
+}
+
 // Resilient Application Bootstrap: Supports both deferred module execution & DOMContentLoaded
 function bootstrapApp() {
   try {
@@ -1637,7 +1543,9 @@ function bootstrapApp() {
       window.__muse_app_initialized = true;
       window.__muse_app = new App();
     }
+    dismissLaunchSplash();
   } catch (err) {
+    dismissLaunchSplash();
     console.error('Fatal initialization error:', err);
     const root = document.querySelector('#app');
     if (root && !root.innerHTML.trim()) {

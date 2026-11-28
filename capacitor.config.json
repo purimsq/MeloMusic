@@ -12,7 +12,8 @@
   },
   "plugins": {
     "SplashScreen": {
-      "launchShowDuration": 2000,
+      "launchShowDuration": 1200,
+      "launchFadeOutDuration": 350,
       "launchAutoHide": true,
       "backgroundColor": "#EBEBE9",
       "androidSplashResourceName": "splash",

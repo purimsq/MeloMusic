@@ -18,12 +18,14 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Size;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -47,6 +49,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MainActivity extends BridgeActivity {
     public static final int REQUEST_STORAGE_PERMISSION = 102;
     private static MainActivity instance;
+    private static volatile boolean jsAudioActive = false;
     private BroadcastReceiver screenOffReceiver;
     private volatile boolean awaitingInstallPermission = false;
     private volatile String pendingUpdateApkPath = null;
@@ -98,6 +101,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
         instance = this;
 
@@ -213,9 +217,17 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private boolean isServicePlayingAudio() {
+    public static boolean isJsAudioActive() {
+        return jsAudioActive;
+    }
+
+    public static boolean shouldKeepWebViewPlaying() {
         MusicForegroundService service = MusicForegroundService.getInstance();
-        return service != null && service.isPlayingAudio();
+        return jsAudioActive || (service != null && service.isPlayingAudio());
+    }
+
+    private boolean isServicePlayingAudio() {
+        return shouldKeepWebViewPlaying();
     }
 
     public void scheduleWebViewKeepAlive(boolean nudgePlayback) {
@@ -227,7 +239,7 @@ public class MainActivity extends BridgeActivity {
             webView.postDelayed(this::keepWebViewAlive, 320);
             webView.postDelayed(this::keepWebViewAlive, 750);
             webView.postDelayed(this::keepWebViewAlive, 1400);
-            if (nudgePlayback && isServicePlayingAudio()) {
+            if (nudgePlayback && shouldKeepWebViewPlaying()) {
                 webView.postDelayed(() -> dispatchMediaAction("ensure-playing"), 140);
                 webView.postDelayed(() -> dispatchMediaAction("ensure-playing"), 550);
                 webView.postDelayed(() -> dispatchMediaAction("ensure-playing"), 1200);
@@ -238,7 +250,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus && isServicePlayingAudio()) {
+        if (!hasFocus && shouldKeepWebViewPlaying()) {
             scheduleWebViewKeepAlive(true);
         }
     }
@@ -587,6 +599,16 @@ public class MainActivity extends BridgeActivity {
                 }
             } catch (Exception ignored) {}
             return "";
+        }
+
+        @JavascriptInterface
+        public void setPlaybackActive(boolean active) {
+            jsAudioActive = active;
+            if (active) {
+                if (context instanceof MainActivity) {
+                    ((MainActivity) context).runOnUiThread(() -> ((MainActivity) context).keepWebViewAlive());
+                }
+            }
         }
 
         @JavascriptInterface

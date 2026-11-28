@@ -29,6 +29,79 @@
         height: 100%;
         background-color: #EBEBE9 !important;
       }
+      #muse-launch-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        background: #EBEBE9;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      #muse-launch-splash.is-leaving {
+        opacity: 0;
+        transform: scale(1.02);
+        pointer-events: none;
+      }
+      .muse-splash-badge {
+        width: 82px;
+        height: 82px;
+        border-radius: 24px;
+        background: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
+      }
+      .muse-splash-badge img {
+        width: 58px;
+        height: 58px;
+        object-fit: contain;
+        display: block;
+      }
+      .muse-splash-wordmark {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: -0.04em;
+        color: #111111;
+        line-height: 1;
+      }
+      .muse-splash-wordmark span {
+        color: #1E7227;
+      }
+      .muse-splash-sub {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #74747A;
+      }
+      .muse-splash-loader {
+        width: 34px;
+        height: 3px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.09);
+        overflow: hidden;
+        margin-top: 6px;
+      }
+      .muse-splash-loader::after {
+        content: '';
+        display: block;
+        width: 45%;
+        height: 100%;
+        border-radius: 999px;
+        background: #111111;
+        animation: museSplashSlide 1.05s ease-in-out infinite;
+      }
+      @keyframes museSplashSlide {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(240%); }
+      }
     </style>
     <script>
       // Native Android background audio protection:
@@ -62,6 +135,16 @@
 
     <!-- Background YouTube Audio Player Container with In-Viewport Layout to Prevent Offscreen Throttling -->
     <div id="melo-yt-container" style="position: fixed; width: 280px; height: 200px; left: 0; top: 0; pointer-events: none; opacity: 0.01; z-index: 0;"></div>
+
+    <!-- Branded Ceramic Launch Splash (Smoothly fades out once App mounts) -->
+    <div id="muse-launch-splash" aria-hidden="true">
+      <div class="muse-splash-badge">
+        <img src="/icons/logo-badge.png" alt="MUSE" />
+      </div>
+      <div class="muse-splash-wordmark">muse<span>.</span></div>
+      <div class="muse-splash-sub">Pure Audio Architecture</div>
+      <div class="muse-splash-loader"></div>
+    </div>
 
     <!-- App Root -->
     <div id="app"></div>
