@@ -1,5 +1,15 @@
+import fs from 'fs';
 import nodemailer from 'nodemailer';
 import path from 'path';
+
+function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -16,7 +26,8 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { email, name, artists } = req.body || {};
+    const parsedBody = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+    const { email, name, artists } = parsedBody;
 
     if (!email) {
       return res.status(400).json({ error: 'Missing email' });
@@ -31,18 +42,20 @@ export default async function handler(req, res) {
 
     const transporter = nodemailer.createTransport({
       service: 'gmail',
-      pool: true,
-      maxConnections: 3,
-      maxMessages: 100,
       auth: {
         user: emailUser,
         pass: emailPass
       }
     });
 
-    const artistListHtml = (artists && artists.length > 0)
-      ? artists.map(a => {
-          const aName = typeof a === 'string' ? a : (a.name || 'Artist');
+    const safeName = escapeHtml(name || 'Music Lover');
+    const artistNames = Array.isArray(artists)
+      ? artists.map(a => (typeof a === 'string' ? a : (a?.name || 'Artist'))).filter(Boolean)
+      : [];
+
+    const artistListHtml = artistNames.length > 0
+      ? artistNames.map(rawArtist => {
+          const aName = escapeHtml(rawArtist);
           return `
             <tr style="border-bottom: 1px solid rgba(0, 0, 0, 0.05);">
               <td style="padding: 11px 12px; width: 30px; vertical-align: middle;">
@@ -73,17 +86,26 @@ export default async function handler(req, res) {
         </tr>
       `;
 
+    const logoPath = path.resolve(process.cwd(), 'public/icons/logo.png');
+    const hasLogo = fs.existsSync(logoPath);
+    const logoImgHtml = hasLogo
+      ? `<img src="cid:melologo" width="82" height="82" alt="MUSE Logo" style="display: block; margin: 0 auto; border-radius: 24px; box-shadow: 0 10px 28px rgba(0,0,0,0.14);" />`
+      : '';
+
     const mailOptions = {
       from: `"MUSE Music" <${emailUser}>`,
       to: email,
       subject: `Welcome to MUSE, ${name || 'Music Lover'} — Your High-Fidelity Sound Sanctuary Is Ready`,
-      attachments: [
-        {
-          filename: 'muse-logo.png',
-          path: path.resolve(process.cwd(), 'public/icons/logo.png'),
-          cid: 'melologo'
-        }
-      ],
+      text: `Welcome to MUSE, ${name || 'Music Lover'}!\n\nYour personalized sound sanctuary is ready.${artistNames.length ? `\n\nSelected Artists: ${artistNames.join(', ')}` : ''}\n\nOpen MUSE: https://melo-music-azure.vercel.app\n\n— MUSE Music`,
+      ...(hasLogo ? {
+        attachments: [
+          {
+            filename: 'muse-logo.png',
+            path: logoPath,
+            cid: 'melologo'
+          }
+        ]
+      } : {}),
       html: `
         <!DOCTYPE html>
         <html lang="en">
@@ -117,14 +139,14 @@ export default async function handler(req, res) {
           <div class="wrapper">
             <!-- Brand Logo Header -->
             <div class="logo-wrap">
-              <img src="cid:melologo" width="82" height="82" alt="MUSE Logo" style="display: block; margin: 0 auto; border-radius: 24px; box-shadow: 0 10px 28px rgba(0,0,0,0.14);" />
+              ${logoImgHtml}
               <div style="margin-top: 14px;">
                 <span class="badge-tag">Official Member Onboarding</span>
               </div>
             </div>
 
             <!-- Executive Welcome Headline -->
-            <h1 style="text-align: center;">Welcome to MUSE, ${name || 'Music Lover'}</h1>
+            <h1 style="text-align: center;">Welcome to MUSE, ${safeName}</h1>
             <p class="lead" style="text-align: center;">
               Your personalized sound sanctuary has been crafted and tuned to perfection. We are thrilled to welcome you to a distraction-free, studio-grade listening experience designed around what matters most: the music.
             </p>
@@ -196,7 +218,7 @@ export default async function handler(req, res) {
 
             <!-- CTA Button -->
             <div class="cta-box">
-              <a href="https://musemusic.vercel.app" class="btn-cta">Open MUSE & Start Listening</a>
+              <a href="https://melo-music-azure.vercel.app" class="btn-cta">Open MUSE & Start Listening</a>
             </div>
 
             <!-- Executive Signoff -->

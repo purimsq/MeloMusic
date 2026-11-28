@@ -1,11 +1,11 @@
 // Firebase Enterprise Client Configuration for MUSE
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { initializeAuth, getAuth, GoogleAuthProvider, browserLocalPersistence, indexedDBLocalPersistence } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
 const env = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : {};
 export const firebaseConfig = {
-  apiKey: (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_FIREBASE_API_KEY) ? import.meta.env.VITE_FIREBASE_API_KEY : '',
+  apiKey: env.VITE_FIREBASE_API_KEY || 'AIzaSyCWsTjzGo1m4wk-dx2vrfcfFCrJZHkbAVE',
   authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || 'melo-bc6cc.firebaseapp.com',
   projectId: env.VITE_FIREBASE_PROJECT_ID || 'melo-bc6cc',
   storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || 'melo-bc6cc.firebasestorage.app',
@@ -27,7 +27,13 @@ try {
     } else {
       appInstance = getApp();
     }
-    authInstance = getAuth(appInstance);
+    try {
+      authInstance = initializeAuth(appInstance, {
+        persistence: [indexedDBLocalPersistence, browserLocalPersistence]
+      });
+    } catch (initErr) {
+      authInstance = getAuth(appInstance);
+    }
     dbInstance = getFirestore(appInstance);
     googleProviderInstance = new GoogleAuthProvider();
     googleProviderInstance.setCustomParameters({ prompt: 'select_account' });

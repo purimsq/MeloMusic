@@ -31,6 +31,11 @@ android/app/build/
 android/.gradle/
 android/build/
 android/local.properties
+*.jks
+*.p12
+*.keystore
+*.pem
+muse-release-base64.txt
 
 # Desktop Builds & Scratch
 desktop/release/

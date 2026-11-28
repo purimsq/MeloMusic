@@ -1,5 +1,20 @@
 apply plugin: 'com.android.application'
 
+def pkgJsonFile = file("../../package.json")
+def parsedVersionName = "1.0.4"
+def parsedVersionCode = 4
+if (pkgJsonFile.exists()) {
+    def pkgText = pkgJsonFile.getText("UTF-8")
+    def m = (pkgText =~ /"version"\s*:\s*"(\d+)\.(\d+)\.(\d+)"/)
+    if (m.find()) {
+        int maj = m.group(1) as int
+        int min = m.group(2) as int
+        int pat = m.group(3) as int
+        parsedVersionName = "${maj}.${min}.${pat}"
+        parsedVersionCode = Math.max(4, maj * 10000 + min * 100 + pat)
+    }
+}
+
 android {
     namespace = "com.muse.music"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +22,8 @@ android {
         applicationId "com.muse.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode parsedVersionCode
+        versionName parsedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +31,28 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("MUSE_KEYSTORE_PATH") ?: project.findProperty("MUSE_KEYSTORE_PATH")
+            def ksPass = System.getenv("MUSE_KEYSTORE_PASSWORD") ?: project.findProperty("MUSE_KEYSTORE_PASSWORD")
+            def ksAlias = System.getenv("MUSE_KEY_ALIAS") ?: project.findProperty("MUSE_KEY_ALIAS")
+            def keyPass = System.getenv("MUSE_KEY_PASSWORD") ?: project.findProperty("MUSE_KEY_PASSWORD")
+            if (ksPath && file(ksPath).exists() && ksPass && ksAlias && keyPass) {
+                storeFile file(ksPath)
+                if (ksPath.toLowerCase().endsWith(".p12") || ksPath.toLowerCase().endsWith(".pfx")) {
+                    storeType "PKCS12"
+                }
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword keyPass
+            }
+        }
+    }
     buildTypes {
         release {
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

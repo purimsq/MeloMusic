@@ -1,332 +1,546 @@
-// View 4: Comprehensive Deep Home Music Feed & Dynamic Profile
+// View 4: Cardless Spotify + YouTube Music Mobile Home Page (Exact Desktop Section Parity)
 import { Icons } from './icons.js';
 import { Storage } from '../services/storage.js';
-import { SAMPLE_TRACKS, DEFAULT_FALLBACK_COVER } from '../data/samples.js';
-import { ARTISTS } from '../data/artists.js';
-import { generateCuratedMixes } from '../data/mixGenerator.js';
+import { DEFAULT_FALLBACK_COVER } from '../data/samples.js';
 import { networkService } from '../services/networkService.js';
 import { authService } from '../services/authService.js';
+import { homeFeedService } from '../services/homeFeedService.js';
+import { updateService } from '../services/updateService.js';
+import { getTrackArtworkUrl } from '../services/artworkService.js';
+import { showTrackActionMenu, bindSwipePlayNext } from '../utils/uiHelpers.js';
 
-export function renderHomeView(container, { audioEngine, onSelectTrack, onOpenPlaylist, onOpenEqualizer, onOpenPlayer, onOpenAuth, onLogout }) {
-  let userProfile = Storage.getUserProfile() || { name: 'Music Lover', email: 'guest@melomusic.app' };
-  let favoriteArtistIds = Storage.getFavoriteArtists();
-  let likedSongs = Storage.getLikedSongs();
-  let isOnline = networkService.isOnline;
-  let isCheckingNetwork = false;
-  let toastTimeout = null;
+const MOOD_CHIPS = ['All', 'Energize', 'Workout', 'Relax', 'Focus', 'Commute', 'Party'];
 
-  // Curate 5 rich mixes, each guaranteed to have 25-30 songs based on user preferences
-  let curatedMixes = generateCuratedMixes(favoriteArtistIds);
-
-  // Find user's selected artists (fallback to top 4)
-  let userArtists = ARTISTS.filter(a => favoriteArtistIds.includes(a.id));
-  let primaryArtist = userArtists.length > 0 ? userArtists[0] : ARTISTS[1];
-
-  // Extended track catalog
-  function buildCatalog() {
-    const extendedArtistTracks = [];
-    userArtists.forEach(artist => {
-      artist.topSongs.forEach((song, idx) => {
-        extendedArtistTracks.push({
-          id: `fav-track-${artist.id}-${idx}`,
-          title: song.toUpperCase(),
-          artist: artist.name,
-          album: `${artist.name} Collection`,
-          duration: 190 + (idx * 15),
-          cover: artist.photo,
-          needsResolution: true
-        });
-      });
-    });
-    return [...SAMPLE_TRACKS, ...extendedArtistTracks];
+export function renderHomeView(container, {
+  audioEngine,
+  onSelectTrack,
+  onOpenRecent,
+  onOpenProfile,
+  onOpenSearch,
+  onOpenArtist,
+  onOpenManageArtists,
+  onOpenPlayer
+}) {
+  if (typeof container._cleanupHome === 'function') {
+    container._cleanupHome();
   }
 
-  let fullTrackCatalog = buildCatalog();
+  let userProfile = Storage.getUserProfile() || { name: 'Music Lover', email: 'guest@muse.music' };
+  let favoriteArtistIds = Storage.getFavoriteArtists();
+  let userArtists = homeFeedService.resolveArtistObjects(favoriteArtistIds);
+  let isOnline = networkService.isOnline;
+  let updateInfo = updateService.getState();
+  let activeMood = 'All';
+  let moodTracks = [];
+  let isMoodLoading = false;
+  let homeFeed = homeFeedService.buildOfflineFallbackFeed(userArtists, { skipSpotlightRoll: navigator.onLine });
+  let isFeedLoading = navigator.onLine;
 
   function getGreeting() {
     const hour = new Date().getHours();
-    if (hour < 12) return 'Good morning,';
-    if (hour < 18) return 'Good afternoon,';
-    return 'Good evening,';
+    if (hour < 12) return 'Good morning';
+    if (hour < 18) return 'Good afternoon';
+    return 'Good evening';
+  }
+
+  function formatTime(sec) {
+    if (!sec || isNaN(sec)) return '3:20';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  }
+
+  function renderQuickPicksShelf(tracks) {
+    if (!tracks || tracks.length === 0) return '';
+    return `
+      <div class="yt-quick-picks-shelf">
+        ${tracks.map((t, idx) => {
+          const isCurrent = audioEngine?.currentTrack?.id === t.id;
+          return `
+            <div class="yt-qp-row ${isCurrent ? 'is-active' : ''}" data-qp-idx="${idx}">
+              <img class="yt-qp-thumb" src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
+              <div class="yt-qp-meta">
+                <span class="yt-qp-title">${t.title}</span>
+                <span class="yt-qp-artist">${t.artist}</span>
+              </div>
+              <button type="button" class="btn-flat-more btn-qp-more" data-qp-idx="${idx}" title="More options">
+                ${Icons.moreVertical(15)}
+              </button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  function renderTopHitsShelf(tracks) {
+    if (!tracks || tracks.length === 0) return '';
+    return `
+      <div class="flat-horizontal-shelf">
+        ${tracks.map((t, idx) => `
+          <div class="flat-media-item" data-hit-idx="${idx}">
+            <div class="flat-media-art square">
+              <img src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
+              <span class="flat-art-duration">${formatTime(t.duration)}</span>
+            </div>
+            <div class="flat-media-caption-row">
+              <div class="flat-media-text">
+                <span class="flat-media-title">${t.title}</span>
+                <span class="flat-media-sub">${t.artist}</span>
+              </div>
+              <button type="button" class="btn-flat-more btn-hit-more" data-hit-idx="${idx}" title="More options">
+                ${Icons.moreVertical(14)}
+              </button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderRecentlyPlayedShelf() {
+    const recent = Storage.getRecentHistory();
+    if (!recent || recent.length === 0) return '';
+    return `
+      <section class="home-section-flat" id="home-recent-section">
+        <div class="flat-section-header">
+          <div>
+            <span class="section-eyebrow-txt">Your History</span>
+            <h2 class="flat-section-title">Recently Played</h2>
+          </div>
+          <button type="button" class="inline-text-action" id="btn-recent-view-all">View all</button>
+        </div>
+        <div class="flat-horizontal-shelf">
+          ${recent.slice(0, 12).map((t, idx) => `
+            <div class="flat-media-item" data-recent-idx="${idx}">
+              <div class="flat-media-art square">
+                <img src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
+                <span class="flat-art-duration">${formatTime(t.duration)}</span>
+              </div>
+              <div class="flat-media-caption-row">
+                <div class="flat-media-text">
+                  <span class="flat-media-title">${t.title}</span>
+                  <span class="flat-media-sub">${t.artist}</span>
+                </div>
+                <button type="button" class="btn-flat-more btn-recent-shelf-more" data-recent-idx="${idx}" title="More options">
+                  ${Icons.moreVertical(14)}
+                </button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  function renderVideosShelf(videos) {
+    if (!videos || videos.length === 0) return '';
+    return `
+      <div class="flat-horizontal-shelf">
+        ${videos.map((v, idx) => `
+          <div class="flat-media-item wide" data-vid-idx="${idx}">
+            <div class="flat-media-art wide">
+              <img src="${getTrackArtworkUrl(v)}" alt="${v.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
+              <span class="flat-video-tag">VIDEO</span>
+              <span class="flat-art-duration">${formatTime(v.duration)}</span>
+            </div>
+            <div class="flat-media-caption-row">
+              <div class="flat-media-text">
+                <span class="flat-media-title">${v.title}</span>
+                <span class="flat-media-sub">${v.artist} • ${v.views || 'Official Video'}</span>
+              </div>
+              <button type="button" class="btn-flat-more btn-vid-more" data-vid-idx="${idx}" title="More options">
+                ${Icons.moreVertical(14)}
+              </button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderMoodBody() {
+    if (isMoodLoading) {
+      return `
+        <div class="flat-track-list" style="padding: 6px 0;">
+          <div class="melo-skeleton" style="height: 52px; border-radius: 10px;"></div>
+          <div class="melo-skeleton" style="height: 52px; border-radius: 10px;"></div>
+          <div class="melo-skeleton" style="height: 52px; border-radius: 10px;"></div>
+          <div class="melo-skeleton" style="height: 52px; border-radius: 10px;"></div>
+        </div>
+      `;
+    }
+
+    return `
+      <section class="home-section-flat">
+        <div class="flat-section-header">
+          <div>
+            <span class="section-eyebrow-txt">Mood Radio</span>
+            <h2 class="flat-section-title">${activeMood} Mixes & Soundtracks</h2>
+          </div>
+        </div>
+        <div class="flat-track-list">
+          ${moodTracks.slice(0, 12).map((t, idx) => `
+            <div class="flat-track-row" data-mood-idx="${idx}">
+              <img class="flat-row-thumb" src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
+              <div class="flat-row-info">
+                <span class="flat-row-title">${t.title}</span>
+                <span class="flat-row-sub">${t.artist} • ${formatTime(t.duration)}</span>
+              </div>
+              <button type="button" class="btn-flat-more btn-mood-more" data-mood-idx="${idx}" title="More options">
+                ${Icons.moreVertical(15)}
+              </button>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    `;
   }
 
   function buildHtml() {
     const greeting = getGreeting();
+    const firstName = (userProfile.name || 'Listener').split(' ')[0];
     const initials = (userProfile.name || 'M')[0].toUpperCase();
-    const isLoggedIn = !!(userProfile.isLoggedIn || authService.currentUser);
     const isCurrentlyActive = container.querySelector('.view')?.classList.contains('active') ?? true;
 
     return `
       <div class="view view-home ${isCurrentlyActive ? 'active' : ''}" id="view-home">
-
-        <!-- Top Bar with Dynamic User Profile & Live Internet Status -->
-        <div class="home-top-bar">
-          <div class="home-user-pill" id="btn-open-user-profile" title="Open Your Profile & Audio Universe" style="cursor: pointer;">
-            <div class="user-avatar-circle">
-              ${userProfile.photoURL ? `<img src="${userProfile.photoURL}" alt="${userProfile.name}" class="user-avatar-img" />` : initials}
+        <!-- Top Header: App Icon beside Greeting (left) | Wi-Fi + User Profile Capsule (right) -->
+        <header class="home-flat-header compact">
+          <div class="home-brand-greeting">
+            <div class="home-app-logo-badge">
+              <img src="/icons/logo-badge-192.png" alt="MUSE" class="home-app-logo-img" onerror="this.onerror=null;this.src='/icons/logo-badge-64.png'" />
             </div>
-            <div>
-              <span class="user-greeting">${greeting}</span>
-              <h3 class="user-name">${userProfile.name || 'Music Lover'}</h3>
+            <div class="home-greeting-wrap">
+              <span class="user-greeting compact">${greeting}</span>
+              <h1 class="home-greeting-name compact">${firstName}</h1>
             </div>
           </div>
 
-          <div class="home-top-actions">
-            <!-- Active Internet Connectivity Indicator -->
-            <button class="btn-circle-nav ${isOnline ? 'online-wifi' : 'offline-wifi'}" id="btn-toggle-network" 
-                    title="${isOnline ? 'Internet Connected (Wi-Fi Online)' : 'Offline (No Internet Connection)'}">
-              ${isOnline ? Icons.wifi(18) : Icons.wifiOff(18)}
+          <div class="home-top-actions compact home-right-capsule">
+            <button type="button" class="btn-circle-nav compact home-wifi-pill ${isOnline ? 'online-wifi' : 'offline-wifi'}" id="btn-toggle-network"
+                    title="${isOnline ? 'Online' : 'Offline'}">
+              ${isOnline ? Icons.wifi(15) : Icons.wifiOff(15)}
             </button>
-
-            <!-- 5-Band Equalizer & Sound Studio button -->
-            <button class="btn-circle-nav" id="btn-home-equalizer" title="Equalizer & Sound Studio">
-              ${Icons.sliders(18)}
-            </button>
-          </div>
-        </div>
-
-        <!-- Offline Banner (Shows only when real ping fails) -->
-        ${!isOnline ? `
-          <div class="offline-banner" id="offline-banner">
-            <div>
-              <span class="offline-pill-tag">OFFLINE MODE</span>
-              <p style="margin-top: 4px; font-size: 13px;">Playing directly from your Offline Local Vault</p>
-            </div>
-            ${Icons.wifiOff(20)}
-          </div>
-        ` : ''}
-
-        <!-- 1. Quick Play Grid (Jump Back In - Top 6 Tiles) -->
-        <div>
-          <div class="quick-play-grid">
-            ${renderQuickPlayTiles(fullTrackCatalog.slice(0, 6))}
-          </div>
-        </div>
-
-        <!-- 2. Made For You (Artist Mixes Carousel - 25 to 30 songs each) -->
-        <div>
-          <div class="home-section-header">
-            <div>
-              <h3 class="section-title">${!isOnline ? 'Offline Essentials' : 'Made For You'}</h3>
-              <p class="section-subtitle">25-30 tracks tuned to your selected artists</p>
-            </div>
-            <span class="section-badge">Daily Mix</span>
-          </div>
-
-          <div class="horizontal-scroll-row" id="home-curated-row">
-            ${renderMixCards(curatedMixes)}
-          </div>
-        </div>
-
-        <!-- 3. Heavy Rotation (Top Hits Right Now) -->
-        <div>
-          <div class="home-section-header">
-            <div>
-              <h3 class="section-title">${!isOnline ? 'Available Offline' : 'Heavy Rotation'}</h3>
-              <p class="section-subtitle">Tracks on repeat around the world</p>
-            </div>
-            <span class="section-badge">Popular</span>
-          </div>
-
-          <div class="vertical-track-list">
-            ${renderTrackRows(fullTrackCatalog.slice(0, 5), audioEngine)}
-          </div>
-        </div>
-
-        <!-- 4. Mood & Vibe Stations (Aesthetic Grid) -->
-        <div>
-          <div class="home-section-header">
-            <div>
-              <h3 class="section-title">Mood Stations</h3>
-              <p class="section-subtitle">Curated soundscapes for any moment</p>
-            </div>
-          </div>
-
-          <div class="mood-stations-grid">
-            <div class="mood-card mood-chill" data-genre="Chill">
-              <span class="mood-title">Late Night Drive</span>
-              <span class="mood-sub">Synthwave • R&B</span>
-            </div>
-            <div class="mood-card mood-energy" data-genre="Energy">
-              <span class="mood-title">Pure Energy</span>
-              <span class="mood-sub">Hip-Hop • Trap</span>
-            </div>
-            <div class="mood-card mood-lofi" data-genre="Lofi">
-              <span class="mood-title">Deep Focus</span>
-              <span class="mood-sub">Lofi • Acoustic</span>
-            </div>
-            <div class="mood-card mood-dream" data-genre="Dream">
-              <span class="mood-title">Vintage Dreams</span>
-              <span class="mood-sub">Dream Pop • Indie</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- 5. Spotlight: Because You Love [Primary Artist] -->
-        <div>
-          <div class="home-section-header">
-            <div>
-              <h3 class="section-title">Because You Love ${primaryArtist.name}</h3>
-              <p class="section-subtitle">Deep cuts and similar sound profiles</p>
-            </div>
-          </div>
-
-          <div class="horizontal-scroll-row">
-            ${renderArtistSpotlightRow(primaryArtist)}
-          </div>
-        </div>
-
-        <!-- 6. Global Top Countdown (Ranked 01 - 05) -->
-        <div>
-          <div class="home-section-header">
-            <div>
-              <h3 class="section-title">Global Top 5 Countdown</h3>
-              <p class="section-subtitle">Most streamed tracks this week</p>
-            </div>
-            <span class="section-badge">Top Charts</span>
-          </div>
-
-          <div class="vertical-track-list">
-            ${renderRankedTrackList(fullTrackCatalog.slice(0, 5), audioEngine)}
-          </div>
-        </div>
-
-        <!-- 7. Sound Profile & Listening Universe (Full Stats Card) -->
-        <div class="profile-stats-card">
-          <div class="profile-card-header">
-            <div>
-              <span class="profile-badge">MUSE Sound Signature</span>
-              <h3 class="profile-stat-title">Your Audio Universe</h3>
-            </div>
-            <div class="profile-avatar-chip">
-              ${initials}
-            </div>
-          </div>
-
-          <div class="profile-metrics-row">
-            <div class="metric-item">
-              <span class="metric-value">${userArtists.length || 6}</span>
-              <span class="metric-label">Key Artists</span>
-            </div>
-            <div class="metric-item" id="btn-metric-liked-songs" style="cursor: pointer;" title="Open Liked Songs">
-              <span class="metric-value">${Storage.getLikedSongs().length}</span>
-              <span class="metric-label">Liked Songs</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-value">${Storage.getPlaylists().length}</span>
-              <span class="metric-label">Playlists</span>
-            </div>
-          </div>
-
-          <p class="profile-taste-summary">
-            Your taste blends <strong>${primaryArtist.name}</strong>, <strong>${primaryArtist.genre}</strong>, and nocturnal atmospheric beats.
-          </p>
-        </div>
-
-        <!-- Interactive User Profile Modal Sheet -->
-        <div class="profile-modal-sheet" id="home-profile-sheet">
-          <div class="profile-modal-card">
-            <div class="auth-modal-header">
-              <div>
-                <span style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); font-weight: 700;">Account & Sound Profile</span>
-                <h3 class="auth-modal-title">User Profile</h3>
-              </div>
-              <button class="btn-circle-nav" id="btn-close-profile-modal" title="Close">
-                ${Icons.close(18)}
-              </button>
-            </div>
-
-            <!-- Profile Hero Details -->
-            <div style="display: flex; align-items: center; gap: 16px; background: var(--bg-surface); padding: 16px; border-radius: 20px; border: 1px solid var(--border-subtle);">
-              <div class="user-avatar-circle" style="width: 56px; height: 56px; font-size: 20px; flex-shrink: 0;">
+            <button type="button" class="home-profile-avatar-btn" id="btn-open-user-profile" title="${updateInfo.hasUpdate ? `Update available (v${updateInfo.version})` : 'Open Profile'}">
+              <div class="user-avatar-circle compact">
                 ${userProfile.photoURL ? `<img src="${userProfile.photoURL}" alt="${userProfile.name}" class="user-avatar-img" />` : initials}
               </div>
-              <div style="display: flex; flex-direction: column; overflow: hidden;">
-                <h4 style="font-size: 17px; font-weight: 800; color: var(--text-primary); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${userProfile.name || 'MUSE Listener'}</h4>
-                <span style="font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${userProfile.email || 'MUSE Account'}</span>
-                <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
-                  <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #2E7D32; background: rgba(46, 125, 50, 0.1); padding: 2px 8px; border-radius: 8px;">
-                    ${Icons.check(12)} Authenticated Account
-                  </span>
+              ${updateInfo.hasUpdate ? `<span class="profile-update-badge-dot" title="New update available (v${updateInfo.version})"></span>` : ''}
+            </button>
+          </div>
+        </header>
+
+        <!-- Offline Inline Strip -->
+        <div class="offline-inline-strip" id="offline-banner" style="display: ${!isOnline ? 'flex' : 'none'};">
+          <span>Offline Mode • Cached & device tracks</span>
+          ${Icons.wifiOff(14)}
+        </div>
+
+        <!-- Compact Mood Filter Chips -->
+        <div class="mood-chips-bar compact" id="home-mood-chips">
+          ${MOOD_CHIPS.map(chip => `
+            <button type="button" class="mood-filter-chip compact ${activeMood === chip ? 'active' : ''}" data-mood="${chip}">
+              ${chip}
+            </button>
+          `).join('')}
+        </div>
+
+        <!-- Scrollable Feed Content -->
+        <div class="home-feed-body compact" id="home-feed-body">
+          ${activeMood !== 'All' ? renderMoodBody() : `
+            <!-- 1. SECTION A: Quick Picks First (With Desktop Blue Spotlight Link) -->
+            <section class="home-section-flat">
+              <div class="flat-section-header">
+                <div>
+                  <span class="section-eyebrow-txt">Personalized for You</span>
+                  <div class="section-heading-with-spotlight">
+                    <h2 class="flat-section-title">Quick Picks</h2>
+                    ${homeFeed.isSpotlight && homeFeed.spotlightArtist ? `
+                      <span class="spotlight-text-inline">
+                        Spotlight on
+                        <button type="button" class="spotlight-artist-link" id="btn-spotlight-artist" data-artist="${homeFeed.spotlightArtist.replace(/"/g, '&quot;')}">
+                          ${homeFeed.spotlightArtist}
+                        </button>
+                      </span>
+                    ` : ''}
+                  </div>
+                </div>
+                ${isFeedLoading ? `<div class="melo-mini-spinner"></div>` : ''}
+              </div>
+              ${renderQuickPicksShelf(homeFeed.quickPicks)}
+            </section>
+
+            <!-- 2. SECTION B: Top Songs & Video Hits (With Desktop Green Focus Link) -->
+            <section class="home-section-flat">
+              <div class="flat-section-header">
+                <div>
+                  <span class="section-eyebrow-txt">From Your Selection</span>
+                  <h2 class="flat-section-title">Top Songs & Video Hits</h2>
+                  ${homeFeed.isFocus && homeFeed.focusArtist ? `
+                    <p class="focus-text-sub">
+                      Today's focus is
+                      <button type="button" class="focus-artist-link" id="btn-focus-artist" data-artist="${homeFeed.focusArtist.replace(/"/g, '&quot;')}">
+                        ${homeFeed.focusArtist}
+                      </button>
+                    </p>
+                  ` : ''}
                 </div>
               </div>
-            </div>
+              ${renderTopHitsShelf(homeFeed.topHits)}
+            </section>
 
-            <!-- Profile Stats Grid -->
-            <div class="profile-metrics-row" style="background: var(--bg-surface); border-radius: 18px; padding: 12px; margin: 0; border: 1px solid var(--border-subtle);">
-              <div class="metric-item">
-                <span class="metric-value">${userArtists.length || 6}</span>
-                <span class="metric-label">Artists</span>
+            <!-- 3. SECTION C: Selected Artists (Your Musical DNA) -->
+            <section class="home-section-flat">
+              <div class="flat-section-header">
+                <div>
+                  <span class="section-eyebrow-txt">Your Musical DNA</span>
+                  <h2 class="flat-section-title">Selected Artists</h2>
+                </div>
+                <button type="button" class="inline-text-action" id="btn-home-edit-artists">Edit</button>
               </div>
-              <div class="metric-item" id="btn-profile-metric-liked" style="cursor: pointer;" title="Open Liked Songs">
-                <span class="metric-value">${Storage.getLikedSongs().length}</span>
-                <span class="metric-label">Liked & Saved</span>
+              <div class="artists-circular-shelf">
+                ${userArtists.map((artist, idx) => `
+                  <div class="artist-shelf-item" data-artist-idx="${idx}">
+                    <div class="artist-shelf-ring">
+                      <img src="${artist.photo || DEFAULT_FALLBACK_COVER}" alt="${artist.name}" loading="lazy" onerror="this.src='${DEFAULT_FALLBACK_COVER}'" />
+                    </div>
+                    <span class="artist-shelf-name">${artist.name}</span>
+                    <span class="artist-shelf-genre">${artist.genre || 'Artist'}</span>
+                  </div>
+                `).join('')}
               </div>
-              <div class="metric-item">
-                <span class="metric-value">${Storage.getPlaylists().length}</span>
-                <span class="metric-label">Playlists</span>
-              </div>
-            </div>
+            </section>
 
-            <!-- Profile Actions -->
-            <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 4px;">
-              ${isLoggedIn ? `
-                <button class="btn-black-pill" id="btn-profile-logout" style="background: #E53935; color: #FFF;">
-                  Log Out from MUSE
-                </button>
-              ` : `
-                <button class="btn-black-pill" id="btn-profile-signin">
-                  Sign In or Create Account
-                </button>
-              `}
-              <button class="login-text-link" id="btn-profile-manage-eq" style="align-self: center; margin-top: 4px;">
-                Open Equalizer Studio
-              </button>
-            </div>
-          </div>
+            <!-- 4. SECTION D: Recently Played (Moved Underneath Selected Artists, Borderless Style + View All) -->
+            ${renderRecentlyPlayedShelf()}
+
+            <!-- 5. SECTION E: Recommended Music Videos -->
+            <section class="home-section-flat">
+              <div class="flat-section-header">
+                <div>
+                  <span class="section-eyebrow-txt">Listen & Watch</span>
+                  <h2 class="flat-section-title">Recommended Music Videos</h2>
+                </div>
+              </div>
+              ${renderVideosShelf(homeFeed.recommendedVideos)}
+            </section>
+          `}
         </div>
       </div>
     `;
   }
 
-  function showToast(message, isSuccess = true) {
-    const toast = container.querySelector('#home-toast-banner');
-    if (!toast) return;
-    if (toastTimeout) clearTimeout(toastTimeout);
-    toast.textContent = message;
-    toast.style.display = 'block';
-    toast.style.background = isSuccess ? '#2E7D32' : '#D32F2F';
-    toastTimeout = setTimeout(() => {
-      toast.style.display = 'none';
-    }, 3200);
+  function renderAndBind() {
+    container.innerHTML = buildHtml();
+    attachEvents();
   }
 
-  container.innerHTML = buildHtml();
-  attachEvents();
+  function playFromPool(track, pool) {
+    if (!track) return;
+    if (Array.isArray(pool) && pool.length > 0) {
+      const idx = pool.findIndex(t => t.id === track.id);
+      const isDev = track.source === 'device' || track.isDeviceTrack;
+      audioEngine.setQueue(pool, Math.max(0, idx), true, isDev ? 'device' : 'youtube');
+      if (onOpenPlayer) onOpenPlayer();
+    } else if (onSelectTrack) {
+      onSelectTrack(track);
+    }
+  }
 
-  // Subscribe to real network status changes
+  function attachEvents() {
+    container.querySelector('#btn-open-user-profile')?.addEventListener('click', () => {
+      if (onOpenProfile) onOpenProfile();
+    });
+
+    container.querySelector('#btn-toggle-network')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.dispatchEvent(new CustomEvent('melo-toast', {
+        detail: { message: networkService.isOnline ? 'Online' : 'Offline' }
+      }));
+    });
+
+    // Mood filter chips
+    container.querySelectorAll('.mood-filter-chip').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const nextMood = btn.dataset.mood;
+        if (nextMood === activeMood) return;
+        activeMood = nextMood;
+        if (activeMood !== 'All') {
+          isMoodLoading = true;
+          renderAndBind();
+          moodTracks = await homeFeedService.getMoodFeed(activeMood);
+          isMoodLoading = false;
+        }
+        renderAndBind();
+      });
+    });
+
+    // Mood track rows
+    container.querySelectorAll('.flat-track-row[data-mood-idx]').forEach(row => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-flat-more')) return;
+        const idx = parseInt(row.dataset.moodIdx, 10);
+        if (moodTracks[idx]) playFromPool(moodTracks[idx], moodTracks);
+      });
+    });
+    container.querySelectorAll('.btn-mood-more').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.moodIdx, 10);
+        if (moodTracks[idx]) showTrackActionMenu(moodTracks[idx], { audioEngine });
+      });
+    });
+
+    // Quick Picks
+    container.querySelectorAll('.yt-qp-row').forEach(row => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-flat-more')) return;
+        const idx = parseInt(row.dataset.qpIdx, 10);
+        if (homeFeed.quickPicks[idx]) playFromPool(homeFeed.quickPicks[idx], homeFeed.quickPicks);
+      });
+    });
+    container.querySelectorAll('.btn-qp-more').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.qpIdx, 10);
+        if (homeFeed.quickPicks[idx]) showTrackActionMenu(homeFeed.quickPicks[idx], { audioEngine });
+      });
+    });
+
+    bindSwipePlayNext(
+      container,
+      '.flat-track-row[data-mood-idx], .yt-qp-row[data-qp-idx]',
+      (row) => {
+        if (row.dataset.moodIdx !== undefined) {
+          return moodTracks[parseInt(row.dataset.moodIdx, 10)];
+        }
+        if (row.dataset.qpIdx !== undefined) {
+          return homeFeed.quickPicks[parseInt(row.dataset.qpIdx, 10)];
+        }
+        return null;
+      },
+      { audioEngine }
+    );
+
+    // Top Hits
+    container.querySelectorAll('.flat-media-item[data-hit-idx]').forEach(item => {
+      item.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-flat-more')) return;
+        const idx = parseInt(item.dataset.hitIdx, 10);
+        if (homeFeed.topHits[idx]) playFromPool(homeFeed.topHits[idx], homeFeed.topHits);
+      });
+    });
+    container.querySelectorAll('.btn-hit-more').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.hitIdx, 10);
+        if (homeFeed.topHits[idx]) showTrackActionMenu(homeFeed.topHits[idx], { audioEngine });
+      });
+    });
+
+    // Recently Played Shelf + View All
+    container.querySelector('#btn-recent-view-all')?.addEventListener('click', () => {
+      if (onOpenRecent) onOpenRecent();
+    });
+    container.querySelectorAll('.flat-media-item[data-recent-idx]').forEach(item => {
+      item.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-flat-more')) return;
+        const idx = parseInt(item.dataset.recentIdx, 10);
+        const recent = Storage.getRecentHistory();
+        if (recent[idx]) playFromPool(recent[idx], [recent[idx]]);
+      });
+    });
+    container.querySelectorAll('.btn-recent-shelf-more').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.recentIdx, 10);
+        const recent = Storage.getRecentHistory();
+        if (recent[idx]) showTrackActionMenu(recent[idx], { audioEngine });
+      });
+    });
+
+    // Recommended Videos
+    container.querySelectorAll('.flat-media-item[data-vid-idx]').forEach(item => {
+      item.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-flat-more')) return;
+        const idx = parseInt(item.dataset.vidIdx, 10);
+        if (homeFeed.recommendedVideos[idx]) playFromPool(homeFeed.recommendedVideos[idx], homeFeed.recommendedVideos);
+      });
+    });
+    container.querySelectorAll('.btn-vid-more').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.vidIdx, 10);
+        if (homeFeed.recommendedVideos[idx]) showTrackActionMenu(homeFeed.recommendedVideos[idx], { audioEngine });
+      });
+    });
+
+    // Artists shelf & spotlight/focus links
+    container.querySelectorAll('.artist-shelf-item').forEach(el => {
+      el.addEventListener('click', () => {
+        const idx = parseInt(el.dataset.artistIdx, 10);
+        if (userArtists[idx] && onOpenArtist) onOpenArtist(userArtists[idx]);
+      });
+    });
+
+    container.querySelector('#btn-spotlight-artist')?.addEventListener('click', (e) => {
+      const name = e.currentTarget.dataset.artist;
+      const found = userArtists.find(a => a.name.toLowerCase() === name.toLowerCase()) || { name, genre: 'Artist' };
+      if (onOpenArtist) onOpenArtist(found);
+    });
+
+    container.querySelector('#btn-focus-artist')?.addEventListener('click', (e) => {
+      const name = e.currentTarget.dataset.artist;
+      const found = userArtists.find(a => a.name.toLowerCase() === name.toLowerCase()) || { name, genre: 'Artist' };
+      if (onOpenArtist) onOpenArtist(found);
+    });
+
+    // Edit artists (opens full-page desktop-parity Manage Artists screen)
+    container.querySelector('#btn-home-edit-artists')?.addEventListener('click', () => {
+      if (onOpenManageArtists) onOpenManageArtists();
+    });
+  }
+
+  async function loadLiveFeed(force = false, priorityArtists = []) {
+    if (!navigator.onLine) {
+      isFeedLoading = false;
+      return;
+    }
+    try {
+      const live = await homeFeedService.getHomeFeed(favoriteArtistIds, force, priorityArtists);
+      homeFeed = live;
+      isFeedLoading = false;
+      if (activeMood === 'All' && container.querySelector('#view-home')) {
+        renderAndBind();
+      }
+    } catch (e) {
+      isFeedLoading = false;
+    }
+  }
+
+  renderAndBind();
+  loadLiveFeed(false);
+
   const unsubscribeNetwork = networkService.subscribe(({ isOnline: netOnline }) => {
     if (isOnline !== netOnline) {
       isOnline = netOnline;
       const netBtn = container.querySelector('#btn-toggle-network');
       if (netBtn) {
-        netBtn.className = `btn-circle-nav ${isOnline ? 'online-wifi' : 'offline-wifi'}`;
-        netBtn.innerHTML = isOnline ? Icons.wifi(18) : Icons.wifiOff(18);
-        netBtn.title = isOnline ? 'Internet Connected (Wi-Fi Online)' : 'Offline (No Internet Connection)';
+        netBtn.className = `btn-circle-nav compact ${isOnline ? 'online-wifi' : 'offline-wifi'}`;
+        netBtn.innerHTML = isOnline ? Icons.wifi(16) : Icons.wifiOff(16);
       }
       const banner = container.querySelector('#offline-banner');
-      if (banner) {
-        banner.style.display = isOnline ? 'none' : 'flex';
-      }
+      if (banner) banner.style.display = isOnline ? 'none' : 'flex';
+      if (isOnline) loadLiveFeed(false);
     }
   });
 
-  // Subscribe to Firebase Auth / Profile updates
   const unsubscribeAuth = authService.subscribe((user, profile) => {
     if (profile) {
       userProfile = profile;
-      const nameEl = container.querySelector('.user-name');
-      if (nameEl) nameEl.textContent = profile.name || 'Music Lover';
+      const nameEl = container.querySelector('.home-greeting-name');
+      if (nameEl) nameEl.textContent = (profile.name || 'Listener').split(' ')[0];
       const avatarCircle = container.querySelector('.user-avatar-circle');
       if (avatarCircle) {
         avatarCircle.innerHTML = profile.photoURL
@@ -336,256 +550,52 @@ export function renderHomeView(container, { audioEngine, onSelectTrack, onOpenPl
     }
   });
 
-  function attachEvents() {
-    // 1. Profile Pill Click -> Open Profile Sheet
-    const userPill = container.querySelector('#btn-open-user-profile');
-    const profileSheet = container.querySelector('#home-profile-sheet');
-    const closeProfileBtn = container.querySelector('#btn-close-profile-modal');
-
-    userPill?.addEventListener('click', () => {
-      profileSheet?.classList.add('open');
-    });
-
-    closeProfileBtn?.addEventListener('click', () => {
-      profileSheet?.classList.remove('open');
-    });
-
-    profileSheet?.addEventListener('click', (e) => {
-      if (e.target === profileSheet) {
-        profileSheet.classList.remove('open');
+  const onRecentChanged = () => {
+    if (activeMood === 'All' && container.querySelector('#view-home')) {
+      const existing = container.querySelector('#home-recent-section');
+      const temp = document.createElement('div');
+      temp.innerHTML = renderRecentlyPlayedShelf();
+      const next = temp.firstElementChild;
+      if (existing && next) {
+        existing.replaceWith(next);
+        attachEvents();
+      } else if (!existing && next) {
+        // Insert directly above Recommended Music Videos (last section)
+        const body = container.querySelector('#home-feed-body');
+        const sections = body?.querySelectorAll('.home-section-flat');
+        if (sections && sections.length > 0) {
+          sections[sections.length - 1].insertAdjacentElement('beforebegin', next);
+          attachEvents();
+        }
+      } else if (existing && !next) {
+        existing.remove();
       }
-    });
-
-    // Logout
-    container.querySelector('#btn-profile-logout')?.addEventListener('click', async () => {
-      profileSheet?.classList.remove('open');
-      if (onLogout) {
-        await onLogout();
-      } else {
-        await authService.logOut();
-        if (onOpenAuth) onOpenAuth();
-      }
-    });
-
-    // Sign in trigger
-    container.querySelector('#btn-profile-signin')?.addEventListener('click', () => {
-      profileSheet?.classList.remove('open');
-      if (onOpenAuth) onOpenAuth();
-    });
-
-    // Open Liked Songs from metrics
-    const openLikedSongsPage = () => {
-      const likedTracks = Storage.getLikedSongs();
-      if (onOpenPlaylist) {
-        onOpenPlaylist({
-          id: 'playlist-liked-songs',
-          title: 'Liked Songs',
-          description: `${likedTracks.length} tracks downloaded & available for offline listening`,
-          cover: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?auto=format&fit=crop&w=600&q=80',
-          tracks: likedTracks
-        });
-      }
-    };
-
-    container.querySelector('#btn-metric-liked-songs')?.addEventListener('click', openLikedSongsPage);
-    container.querySelector('#btn-profile-metric-liked')?.addEventListener('click', () => {
-      profileSheet?.classList.remove('open');
-      openLikedSongsPage();
-    });
-
-    // Equalizer from profile
-    container.querySelector('#btn-profile-manage-eq')?.addEventListener('click', () => {
-      profileSheet?.classList.remove('open');
-      if (onOpenEqualizer) onOpenEqualizer();
-    });
-
-    // 2. Network Button Click -> Safe Non-Destructive Status Feedback
-    const netToggle = container.querySelector('#btn-toggle-network');
-    if (netToggle) {
-      netToggle.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const online = networkService.isOnline;
-        window.dispatchEvent(new CustomEvent('melo-toast', {
-          detail: { message: online ? 'Online' : 'Offline' }
-        }));
-      });
     }
+  };
 
-    // 3. Equalizer trigger
-    const eqBtn = container.querySelector('#btn-home-equalizer');
-    if (eqBtn) {
-      eqBtn.addEventListener('click', onOpenEqualizer);
+  const unsubscribeUpdate = updateService.subscribe((next) => {
+    updateInfo = next;
+    const btn = container.querySelector('#btn-open-user-profile');
+    if (btn) {
+      btn.title = next.hasUpdate ? `Update available (v${next.version})` : 'Open Profile';
+      const existingDot = btn.querySelector('.profile-update-badge-dot');
+      if (next.hasUpdate && !existingDot) {
+        const dot = document.createElement('span');
+        dot.className = 'profile-update-badge-dot';
+        dot.title = `New update available (v${next.version})`;
+        btn.appendChild(dot);
+      } else if (!next.hasUpdate && existingDot) {
+        existingDot.remove();
+      }
     }
+  });
 
-    // 4. Quick Play tile clicks
-    container.querySelectorAll('.quick-play-tile').forEach(tile => {
-      tile.addEventListener('click', () => {
-        const trackId = tile.dataset.id;
-        const track = fullTrackCatalog.find(t => t.id === trackId);
-        if (track) onSelectTrack(track);
-      });
-    });
+  window.addEventListener('melo-recent-changed', onRecentChanged);
 
-    // 5. Curated Mix Card clicks -> Open Playlist View (25-30 songs)
-    container.querySelectorAll('.mix-card-item').forEach(card => {
-      card.addEventListener('click', (e) => {
-        const mixId = card.dataset.mixId;
-        const mix = curatedMixes.find(m => m.id === mixId);
-        if (!mix) return;
-
-        // If specifically clicked play overlay button, play immediately
-        if (e.target.closest('.card-play-overlay-btn')) {
-          e.stopPropagation();
-          audioEngine.isShuffle = false;
-          audioEngine.setQueue(mix.tracks, 0, true);
-          if (onOpenPlayer) onOpenPlayer();
-          return;
-        }
-
-        // Open dedicated playlist page with all 25-30 songs
-        if (onOpenPlaylist) {
-          onOpenPlaylist(mix);
-        }
-      });
-    });
-
-    // 6. Individual Scalloped track cards
-    container.querySelectorAll('.music-card-scalloped:not(.mix-card-item)').forEach(card => {
-      card.addEventListener('click', () => {
-        const trackId = card.dataset.id;
-        const track = fullTrackCatalog.find(t => t.id === trackId);
-        if (track) onSelectTrack(track);
-      });
-    });
-
-    // 7. Track row clicks
-    container.querySelectorAll('.track-row-item').forEach(row => {
-      row.addEventListener('click', () => {
-        const trackId = row.dataset.id;
-        const track = fullTrackCatalog.find(t => t.id === trackId);
-        if (track) onSelectTrack(track);
-      });
-    });
-
-    // 8. Mood card clicks -> Open matching curated 25-30 track mix!
-    container.querySelectorAll('.mood-card').forEach(mood => {
-      mood.addEventListener('click', () => {
-        const genre = mood.dataset.genre;
-        let targetMix = curatedMixes[0];
-        if (genre === 'Chill') targetMix = curatedMixes.find(m => m.id === 'mix-nocturnal') || curatedMixes[1];
-        else if (genre === 'Energy') targetMix = curatedMixes.find(m => m.id === 'mix-energy') || curatedMixes[2];
-        else if (genre === 'Dream' || genre === 'Lofi') targetMix = curatedMixes.find(m => m.id === 'mix-pop') || curatedMixes[3];
-
-        if (onOpenPlaylist) {
-          onOpenPlaylist(targetMix);
-        } else {
-          audioEngine.setQueue(targetMix.tracks, 0, true);
-          if (onOpenPlayer) onOpenPlayer();
-        }
-      });
-    });
-  }
-}
-
-function renderQuickPlayTiles(tracks) {
-  return tracks.map(t => `
-    <div class="quick-play-tile" data-id="${t.id}">
-      <img src="${t.cover || DEFAULT_FALLBACK_COVER}" alt="${t.title}" loading="lazy" />
-      <span class="quick-play-title">${t.title}</span>
-      <button class="quick-play-action-btn" title="Play">
-        ${Icons.play(14)}
-      </button>
-    </div>
-  `).join('');
-}
-
-function renderMixCards(mixes) {
-  return mixes.map(mix => `
-    <div class="music-card-scalloped mix-card-item" data-mix-id="${mix.id}">
-      <div class="card-scallop-thumb">
-        <img src="${mix.cover || DEFAULT_FALLBACK_COVER}" alt="${mix.title}" loading="lazy" />
-        <span class="mix-card-count-badge">${mix.tracks.length} tracks</span>
-        <button class="card-play-overlay-btn" title="Play ${mix.title}">
-          ${Icons.play(18)}
-        </button>
-      </div>
-      <span class="card-title">${mix.title}</span>
-      <span class="card-subtitle">${mix.subtitle}</span>
-    </div>
-  `).join('');
-}
-
-function renderArtistSpotlightRow(artist) {
-  return artist.topSongs.map((songTitle, idx) => `
-    <div class="music-card-scalloped" data-id="fav-track-${artist.id}-${idx}">
-      <div class="card-scallop-thumb">
-        <img src="${artist.photo || DEFAULT_FALLBACK_COVER}" alt="${songTitle}" loading="lazy" />
-        <button class="card-play-overlay-btn">
-          ${Icons.play(18)}
-        </button>
-      </div>
-      <span class="card-title">${songTitle}</span>
-      <span class="card-subtitle">${artist.name}</span>
-    </div>
-  `).join('');
-}
-
-function renderTrackRows(tracks, audioEngine) {
-  const currentId = audioEngine.currentTrack?.id;
-  return tracks.map(t => {
-    const isPlayingThis = currentId === t.id && audioEngine.isPlaying;
-    return `
-      <div class="track-row-item ${currentId === t.id ? 'playing' : ''}" data-id="${t.id}">
-        <div class="track-row-left">
-          <img class="track-row-thumb" src="${t.cover || DEFAULT_FALLBACK_COVER}" alt="${t.title}" loading="lazy" />
-          <div class="track-row-info">
-            <span class="track-row-title">${t.title}</span>
-            <span class="track-row-artist">${t.artist}</span>
-          </div>
-        </div>
-
-        <div class="track-row-right">
-          <span class="track-duration-pill">${formatTime(t.duration)}</span>
-          <div style="color: var(--accent-black);">
-            ${isPlayingThis ? Icons.pause(18) : Icons.play(18)}
-          </div>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-function renderRankedTrackList(tracks, audioEngine) {
-  const currentId = audioEngine.currentTrack?.id;
-  return tracks.map((t, idx) => {
-    const rank = (idx + 1).toString().padStart(2, '0');
-    const isPlayingThis = currentId === t.id && audioEngine.isPlaying;
-    return `
-      <div class="track-row-item ${currentId === t.id ? 'playing' : ''}" data-id="${t.id}">
-        <div class="track-row-left">
-          <span class="ranked-index">${rank}</span>
-          <img class="track-row-thumb" src="${t.cover || DEFAULT_FALLBACK_COVER}" alt="${t.title}" loading="lazy" />
-          <div class="track-row-info">
-            <span class="track-row-title">${t.title}</span>
-            <span class="track-row-artist">${t.artist}</span>
-          </div>
-        </div>
-
-        <div class="track-row-right">
-          <span class="track-duration-pill">${formatTime(t.duration)}</span>
-          <div style="color: var(--accent-black);">
-            ${isPlayingThis ? Icons.pause(18) : Icons.play(18)}
-          </div>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-function formatTime(sec) {
-  if (isNaN(sec) || sec <= 0) return '03:20';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  container._cleanupHome = () => {
+    unsubscribeNetwork?.();
+    unsubscribeAuth?.();
+    unsubscribeUpdate?.();
+    window.removeEventListener('melo-recent-changed', onRecentChanged);
+  };
 }

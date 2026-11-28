@@ -53,7 +53,7 @@ export default async function handler(req, res) {
       text: `Hello ${name || 'Music Lover'},\n\nYour MUSE verification code is: ${code}\n\nUse this code to complete your sign-up and sync your favorite artists, playlists, and lossless music vault.\nThis code will expire in 10 minutes.\n\n— MUSE Music Architecture`,
       attachments: [
         {
-          filename: 'melo-logo.png',
+          filename: 'muse-logo.png',
           path: path.resolve(process.cwd(), 'public/icons/logo.png'),
           cid: 'melologo'
         }
@@ -74,8 +74,8 @@ export default async function handler(req, res) {
         </head>
         <body>
           <div class="card">
-            <img src="cid:melologo" width="68" height="68" alt="Melo Logo" style="display: block; margin: 0 auto 12px; border-radius: 20px; box-shadow: 0 8px 24px rgba(0,0,0,0.12);" />
-            <h1>Verify Your Melo Account</h1>
+            <img src="cid:melologo" width="68" height="68" alt="MUSE Logo" style="display: block; margin: 0 auto 12px; border-radius: 20px; box-shadow: 0 8px 24px rgba(0,0,0,0.12);" />
+            <h1>Verify Your MUSE Account</h1>
             <p>Hello ${name || 'Music Lover'},<br>Use the code below to complete your sign-up and sync your favorite artists, playlists, and lossless music vault.</p>
             
             <div class="otp-box">${code}</div>
@@ -83,8 +83,8 @@ export default async function handler(req, res) {
             <p style="font-size: 12px; margin-bottom: 12px;">This code will expire in 10 minutes. If you did not request this, please ignore this email.</p>
 
             <div class="footer">
-              Melo Music • Elevate Every Moment With Sound<br>
-              Sent via Melo Cloud Auth Service
+              MUSE Music • Elevate Every Moment With Sound<br>
+              Sent via MUSE Cloud Auth Service
             </div>
           </div>
         </body>

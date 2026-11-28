@@ -85,8 +85,7 @@ function createTrack(id, title, artistObj, index) {
     album: `${artistObj.name} • Special Edition`,
     duration: 195 + ((index * 13) % 75), // 195s to 270s
     cover: artistObj.photo || DEFAULT_FALLBACK_COVER,
-    needsResolution: true, // streams exact official audio track from YouTube ad-free
-    lyrics: `[00:00.00] ${title} - ${artistObj.name}\n[00:08.00] Feel the rhythm flowing through the night\n[00:16.00] Echoes in the ceramic sanctuary\n[00:25.00] Every beat crafted with precision\n[00:36.00] Melo sound signature in high fidelity\n[00:48.00] Music without borders`
+    needsResolution: true // streams exact official audio track from YouTube ad-free
   };
 }
 
@@ -96,8 +95,9 @@ function createTrack(id, title, artistObj, index) {
  * @returns {Array<Object>} List of curated playlists
  */
 export function generateCuratedMixes(favoriteArtistIds = []) {
+  const normalizedIds = (favoriteArtistIds || []).map(a => (typeof a === 'string' ? a : a?.id)).filter(Boolean);
   // Ensure we have favorite artists, fallback to popular ones
-  let userArtists = ARTISTS.filter(a => favoriteArtistIds.includes(a.id));
+  let userArtists = ARTISTS.filter(a => normalizedIds.includes(a.id));
   if (userArtists.length === 0) {
     userArtists = [ARTISTS[0], ARTISTS[1], ARTISTS[3], ARTISTS[4]];
   }

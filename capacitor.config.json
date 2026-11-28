@@ -3,8 +3,12 @@
   "appName": "MUSE",
   "webDir": "dist",
   "bundledWebRuntime": false,
+  "backgroundColor": "#EBEBE9",
   "server": {
     "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#EBEBE9"
   },
   "plugins": {
     "SplashScreen": {

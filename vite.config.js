@@ -15,7 +15,18 @@ export default defineConfig(({ mode }) => {
   base: './',
   server: {
     port: 5173,
-    host: true
+    host: true,
+    proxy: {
+      '/yt-music': {
+        target: 'https://music.youtube.com/youtubei/v1',
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/yt-music/, ''),
+        headers: {
+          'Origin': 'https://music.youtube.com',
+          'Referer': 'https://music.youtube.com'
+        }
+      }
+    }
   },
   plugins: [
     {
@@ -68,7 +79,7 @@ export default defineConfig(({ mode }) => {
                 text: `Hello ${name || 'Music Lover'},\n\nYour MUSE verification code is: ${code}\n\nUse this code to complete your sign-up and sync your favorite artists, playlists, and lossless music vault.\nThis code will expire in 10 minutes.\n\n— MUSE Music Architecture`,
                 attachments: [
                   {
-                    filename: 'melo-logo.png',
+                    filename: 'muse-logo.png',
                     path: path.resolve(__dirname, 'public/icons/logo.png'),
                     cid: 'melologo'
                   }
@@ -89,8 +100,8 @@ export default defineConfig(({ mode }) => {
                   </head>
                   <body>
                     <div class="card">
-                      <img src="cid:melologo" width="68" height="68" alt="Melo Logo" style="display: block; margin: 0 auto 12px; border-radius: 20px; box-shadow: 0 8px 24px rgba(0,0,0,0.12);" />
-                      <h1>Verify Your Melo Account</h1>
+                      <img src="cid:melologo" width="68" height="68" alt="MUSE Logo" style="display: block; margin: 0 auto 12px; border-radius: 20px; box-shadow: 0 8px 24px rgba(0,0,0,0.12);" />
+                      <h1>Verify Your MUSE Account</h1>
                       <p>Hello ${name || 'Music Lover'},<br>Use the code below to complete your sign-up and sync your favorite artists, playlists, and lossless music vault.</p>
                       
                       <div class="otp-box">${code}</div>
@@ -98,8 +109,8 @@ export default defineConfig(({ mode }) => {
                       <p style="font-size: 12px; margin-bottom: 12px;">This code will expire in 10 minutes. If you did not request this, please ignore this email.</p>
 
                       <div class="footer">
-                        Melo Music • Elevate Every Moment With Sound<br>
-                        Sent via Melo Cloud Auth Service
+                        MUSE Music • Elevate Every Moment With Sound<br>
+                        Sent via MUSE Cloud Auth Service
                       </div>
                     </div>
                   </body>
@@ -182,12 +193,13 @@ export default defineConfig(({ mode }) => {
                 `;
 
               const mailOptions = {
-                from: `"Melo Music" <${emailUser}>`,
+                from: `"MUSE Music" <${emailUser}>`,
                 to: email,
-                subject: `Welcome to Melo, ${name || 'Music Lover'} — Your High-Fidelity Sound Sanctuary Is Ready`,
+                subject: `Welcome to MUSE, ${name || 'Music Lover'} — Your High-Fidelity Sound Sanctuary Is Ready`,
+                text: `Welcome to MUSE, ${name || 'Music Lover'}!\n\nYour personalized sound sanctuary is ready.\nOpen MUSE: https://melo-music-azure.vercel.app\n\n— MUSE Music`,
                 attachments: [
                   {
-                    filename: 'melo-logo.png',
+                    filename: 'muse-logo.png',
                     path: path.resolve(__dirname, 'public/icons/logo.png'),
                     cid: 'melologo'
                   }
@@ -198,7 +210,7 @@ export default defineConfig(({ mode }) => {
                   <head>
                     <meta charset="utf-8">
                     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>Welcome to Melo</title>
+                    <title>Welcome to MUSE</title>
                     <style>
                       body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #EBEBE9; margin: 0; padding: 32px 12px; color: #121212; -webkit-font-smoothing: antialiased; }
                       .wrapper { max-width: 620px; margin: 0 auto; background: #FFFFFF; border-radius: 32px; padding: 44px 36px; box-shadow: 0 16px 40px rgba(0,0,0,0.06); border: 1px solid rgba(0,0,0,0.06); }
@@ -225,14 +237,14 @@ export default defineConfig(({ mode }) => {
                     <div class="wrapper">
                       <!-- Brand Logo Header -->
                       <div class="logo-wrap">
-                        <img src="cid:melologo" width="82" height="82" alt="Melo Logo" style="display: block; margin: 0 auto; border-radius: 24px; box-shadow: 0 10px 28px rgba(0,0,0,0.14);" />
+                        <img src="cid:melologo" width="82" height="82" alt="MUSE Logo" style="display: block; margin: 0 auto; border-radius: 24px; box-shadow: 0 10px 28px rgba(0,0,0,0.14);" />
                         <div style="margin-top: 14px;">
                           <span class="badge-tag">Official Member Onboarding</span>
                         </div>
                       </div>
 
                       <!-- Executive Welcome Headline -->
-                      <h1 style="text-align: center;">Welcome to Melo, ${name || 'Music Lover'}</h1>
+                      <h1 style="text-align: center;">Welcome to MUSE, ${name || 'Music Lover'}</h1>
                       <p class="lead" style="text-align: center;">
                         Your personalized sound sanctuary has been crafted and tuned to perfection. We are thrilled to welcome you to a distraction-free, studio-grade listening experience designed around what matters most: the music.
                       </p>
@@ -298,27 +310,27 @@ export default defineConfig(({ mode }) => {
                         <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; line-height: 1.55; color: #2E332E;">
                           <li style="margin-bottom: 4px;"><strong>Instant Offline Save:</strong> Tap the heart icon on any playing song — it will immediately start caching with live spinner feedback.</li>
                           <li style="margin-bottom: 4px;"><strong>Sound Sculpting:</strong> Tap the equalizer sliders icon on the top right of the player to enhance the bass or vocal clarity.</li>
-                          <li><strong>Install to Home Screen:</strong> Add Melo as a PWA on your mobile browser for a native full-screen app experience with gesture navigation.</li>
+                          <li><strong>Install to Home Screen:</strong> Add MUSE as a PWA on your mobile browser for a native full-screen app experience with gesture navigation.</li>
                         </ul>
                       </div>
 
                       <!-- CTA Button -->
                       <div class="cta-box">
-                        <a href="https://melomusic.vercel.app" class="btn-cta">Open Melo & Start Listening</a>
+                        <a href="https://melo-music-azure.vercel.app" class="btn-cta">Open MUSE & Start Listening</a>
                       </div>
 
                       <!-- Executive Signoff -->
                       <div class="signoff">
-                        We built Melo with the belief that music is not just background noise — it is an emotional sanctuary. Thank you for making Melo your sound home.<br><br>
+                        We built MUSE with the belief that music is not just background noise — it is an emotional sanctuary. Thank you for making MUSE your sound home.<br><br>
                         <strong>Warm regards,</strong><br>
-                        The Melo Sound Engineering & Acoustic Architecture Team
+                        The MUSE Sound Engineering & Acoustic Architecture Team
                       </div>
 
                       <!-- Footer -->
                       <div class="footer">
-                        © 2026 Melo Music Inc. All rights reserved. • High-Fidelity Audio Architecture<br>
-                        This confirmation was dispatched because your account completed the Melo universe onboarding.<br>
-                        Melo Music • Designed with luxury minimalism & zero compromises.
+                        © 2026 MUSE Music Inc. All rights reserved. • High-Fidelity Audio Architecture<br>
+                        This confirmation was dispatched because your account completed the MUSE universe onboarding.<br>
+                        MUSE Music • Designed with luxury minimalism & zero compromises.
                       </div>
                     </div>
                   </body>

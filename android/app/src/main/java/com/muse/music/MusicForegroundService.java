@@ -16,7 +16,9 @@ import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -57,17 +59,21 @@ public class MusicForegroundService extends Service {
     public static final String ACTION_PAUSE_DEVICE = "com.muse.music.action.PAUSE_DEVICE";
     public static final String ACTION_RESUME_DEVICE = "com.muse.music.action.RESUME_DEVICE";
     public static final String ACTION_SEEK_DEVICE = "com.muse.music.action.SEEK_DEVICE";
+    public static final String ACTION_TOGGLE_LIKE = "com.muse.music.action.TOGGLE_LIKE";
 
     private static volatile MusicForegroundService instance;
+    private static volatile boolean pendingLikedState = false;
 
     private MediaSessionCompat mediaSession;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private final ExecutorService imageExecutor = Executors.newSingleThreadExecutor();
 
     // Native Media Player & Audio Focus for Reliable Device Music
     private MediaPlayer mediaPlayer;
     private AudioManager audioManager;
     private AudioManager.OnAudioFocusChangeListener audioFocusListener;
+    private boolean pausedByTransientFocus = false;
 
     // Playback state & metadata
     private String activePlaybackSource = "youtube"; // "youtube" | "device"
@@ -80,6 +86,7 @@ public class MusicForegroundService extends Service {
     private long currentDurationMs = 0;
     private long currentPositionMs = 0;
     private boolean isPlaying = false;
+    private boolean isCurrentTrackLiked = false;
     private Bitmap cachedCoverBitmap = null;
 
     // Isolated Native Device Queue
@@ -93,12 +100,22 @@ public class MusicForegroundService extends Service {
         return instance;
     }
 
+    public static void setPendingLikedState(boolean liked) {
+        pendingLikedState = liked;
+    }
+
+    public static boolean getPendingLikedState() {
+        return pendingLikedState;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         instance = this;
+        isCurrentTrackLiked = pendingLikedState;
         createNotificationChannel();
         acquireWakeLock();
+        acquireWifiLock();
         initAudioFocus();
         initMediaPlayer();
         initMediaSession();
@@ -131,8 +148,19 @@ public class MusicForegroundService extends Service {
                             break;
                     }
                 } else {
-                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                        pausedByTransientFocus = false;
                         MainActivity.dispatchMediaAction("pause");
+                    } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        if (isPlaying) {
+                            pausedByTransientFocus = true;
+                            MainActivity.dispatchMediaAction("pause");
+                        }
+                    } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                        if (pausedByTransientFocus) {
+                            pausedByTransientFocus = false;
+                            MainActivity.dispatchMediaAction("play");
+                        }
                     }
                 }
             };
@@ -282,12 +310,46 @@ public class MusicForegroundService extends Service {
             }
 
             @Override
+            public void onCustomAction(String action, Bundle extras) {
+                super.onCustomAction(action, extras);
+                if (ACTION_TOGGLE_LIKE.equals(action)) {
+                    handleToggleLikeAction();
+                }
+            }
+
+            @Override
             public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
                 return super.onMediaButtonEvent(mediaButtonEvent);
             }
         });
 
         mediaSession.setActive(true);
+    }
+
+    private void acquireWifiLock() {
+        try {
+            if (wifiLock == null) {
+                WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifiManager != null) {
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wifiManager.createWifiLock(mode, "MUSE:AudioWifiLock");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseWifiLock() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {}
     }
 
     private void acquireWakeLock() {
@@ -326,8 +388,63 @@ public class MusicForegroundService extends Service {
         }
     }
 
+    public void setLikedStateDirect(boolean liked) {
+        pendingLikedState = liked;
+        if (this.isCurrentTrackLiked != liked) {
+            this.isCurrentTrackLiked = liked;
+            updateMediaSessionStateAndMetadata();
+            updateNotification();
+        }
+    }
+
+    private void handleToggleLikeAction() {
+        isCurrentTrackLiked = !isCurrentTrackLiked;
+        pendingLikedState = isCurrentTrackLiked;
+        updateMediaSessionStateAndMetadata();
+        updateNotification();
+        MainActivity activity = MainActivity.getInstance();
+        if (activity != null) {
+            activity.runOnUiThread(() -> activity.scheduleWebViewKeepAlive(false));
+        }
+        MainActivity.dispatchMediaAction("toggle-like");
+    }
+
+    public void updateStateDirect(String title, String artist, String album, String coverUrl, long durationMs, long currentTimeMs, boolean playing) {
+        if (title != null && !title.isEmpty()) {
+            currentTitle = title;
+        }
+        if (artist != null) {
+            currentArtist = artist;
+        }
+        if (album != null) {
+            currentAlbum = album;
+        }
+        currentDurationMs = durationMs;
+        currentPositionMs = currentTimeMs;
+        isPlaying = playing;
+
+        if (coverUrl != null && !coverUrl.equals(currentCoverUrl)) {
+            currentCoverUrl = coverUrl;
+            loadCoverArtAsync(coverUrl, currentMediaStoreId, currentAlbumId);
+        }
+
+        if (playing) {
+            acquireWakeLock();
+            acquireWifiLock();
+            updateMediaSessionStateAndMetadata();
+            startAsForegroundService();
+        } else {
+            updateMediaSessionStateAndMetadata();
+            updateNotification();
+        }
+    }
+
     public String getActivePlaybackSource() {
         return activePlaybackSource;
+    }
+
+    public boolean isPlayingAudio() {
+        return isPlaying;
     }
 
     // --- NATIVE DEVICE MUSIC PLAYBACK ENGINE ---
@@ -576,12 +693,11 @@ public class MusicForegroundService extends Service {
             acquireWakeLock();
             updateNotification();
         } else {
-            // YouTube playback or stopped state: persist session cleanly
+            // YouTube playback or stopped state: WebView dies on task removal, so clean up notification & service
+            isPlaying = false;
             saveSessionToPrefs();
-            if (!isPlaying) {
-                stopForeground(true);
-                stopSelf();
-            }
+            stopForeground(true);
+            stopSelf();
         }
     }
 
@@ -654,6 +770,9 @@ public class MusicForegroundService extends Service {
                 long pos = intent.getLongExtra("position", 0);
                 seekDeviceAudio(pos);
                 return START_STICKY;
+            } else if (ACTION_TOGGLE_LIKE.equals(action)) {
+                handleToggleLikeAction();
+                return START_STICKY;
             }
 
             // Safely forward hardware media button events to MediaSession
@@ -693,12 +812,20 @@ public class MusicForegroundService extends Service {
             if (mediaStoreId > 0) currentMediaStoreId = mediaStoreId;
             if (albumId > 0) currentAlbumId = albumId;
 
+            if (intent.hasExtra("isLiked")) {
+                isCurrentTrackLiked = intent.getBooleanExtra("isLiked", pendingLikedState);
+                pendingLikedState = isCurrentTrackLiked;
+            }
             if (coverUrl != null && !coverUrl.equals(currentCoverUrl)) {
                 currentCoverUrl = coverUrl;
                 loadCoverArtAsync(coverUrl, currentMediaStoreId, currentAlbumId);
             }
         }
 
+        if (isPlaying) {
+            acquireWakeLock();
+            acquireWifiLock();
+        }
         updateMediaSessionStateAndMetadata();
         startAsForegroundService();
 
@@ -739,9 +866,18 @@ public class MusicForegroundService extends Service {
             } catch (Exception ignored) {}
         }
 
+        int heartIcon = isCurrentTrackLiked ? R.drawable.ic_heart_filled : R.drawable.ic_heart_outline;
+        String heartLabel = isCurrentTrackLiked ? "Remove from Liked Songs" : "Add to Liked Songs";
+        PlaybackStateCompat.CustomAction likeCustomAction = new PlaybackStateCompat.CustomAction.Builder(
+                ACTION_TOGGLE_LIKE,
+                heartLabel,
+                heartIcon
+        ).build();
+
         PlaybackStateCompat playbackState = new PlaybackStateCompat.Builder()
                 .setActions(actions)
                 .setState(state, pos, speed, SystemClock.elapsedRealtime())
+                .addCustomAction(likeCustomAction)
                 .build();
         mediaSession.setPlaybackState(playbackState);
 
@@ -783,11 +919,19 @@ public class MusicForegroundService extends Service {
                 this, 3, nextIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
+        Intent likeIntent = new Intent(this, MusicForegroundService.class);
+        likeIntent.setAction(ACTION_TOGGLE_LIKE);
+        PendingIntent likePending = PendingIntent.getService(
+                this, 4, likeIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
         int playPauseIcon = isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play;
         String playPauseText = isPlaying ? "Pause" : "Play";
+        int heartIcon = isCurrentTrackLiked ? R.drawable.ic_heart_filled : R.drawable.ic_heart_outline;
+        String heartText = isCurrentTrackLiked ? "Liked" : "Like";
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_muse)
                 .setContentTitle(currentTitle)
                 .setContentText(currentArtist)
                 .setSubText(currentAlbum != null && !currentAlbum.isEmpty() ? currentAlbum : "MUSE")
@@ -798,7 +942,8 @@ public class MusicForegroundService extends Service {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .addAction(android.R.drawable.ic_media_previous, "Previous", prevPending)
                 .addAction(playPauseIcon, playPauseText, playPausePending)
-                .addAction(android.R.drawable.ic_media_next, "Next", nextPending);
+                .addAction(android.R.drawable.ic_media_next, "Next", nextPending)
+                .addAction(heartIcon, heartText, likePending);
 
         if (cachedCoverBitmap != null) {
             builder.setLargeIcon(cachedCoverBitmap);
@@ -949,6 +1094,7 @@ public class MusicForegroundService extends Service {
             mediaPlayer = null;
         }
         abandonAudioFocus();
+        releaseWifiLock();
         releaseWakeLock();
         if (imageExecutor != null && !imageExecutor.isShutdown()) {
             imageExecutor.shutdown();

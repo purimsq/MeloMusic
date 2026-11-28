@@ -44,10 +44,10 @@ export function renderArtistSelectView(container, { onBack, onComplete }) {
           </h2>
           <p style="font-size: 12.5px; color: var(--text-secondary); margin-top: 4px;">Select at least 3 artists to craft your personalized daily mixes</p>
 
-          <!-- Search Bar for Any Artist on YouTube or Spotify -->
+          <!-- Search Bar for Any Artist Worldwide -->
           <div class="artist-search-bar" style="margin-top: 10px;">
             ${Icons.search(18)}
-            <input type="text" id="artist-search-input" placeholder="Search any artist on Spotify / YouTube..." autocomplete="off" />
+            <input type="text" id="artist-search-input" placeholder="Search any artist worldwide..." autocomplete="off" />
             <div id="artist-search-spinner" style="display: none; width: 16px; height: 16px; border: 2px solid var(--text-muted); border-top-color: var(--accent-black); border-radius: 50%; animation: spin 0.7s linear infinite;"></div>
           </div>
         </div>
@@ -192,8 +192,11 @@ export function renderArtistSelectView(container, { onBack, onComplete }) {
         }
         return;
       }
-      Storage.setFavoriteArtists(Array.from(savedFavorites));
-      onComplete(Array.from(savedFavorites));
+      const selectedIds = Array.from(savedFavorites);
+      const selectedObjects = selectedIds.map(id => allArtists.find(a => a.id === id)).filter(Boolean);
+      Storage.cacheArtistsMetadata(selectedObjects);
+      Storage.setFavoriteArtists(selectedIds);
+      onComplete(selectedIds);
     });
   }
 }

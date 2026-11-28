@@ -1,5 +1,5 @@
-// Melo Music PWA Service Worker (Offline App Shell & Asset Cache)
-const CACHE_NAME = 'melo-music-v2';
+// MUSE Music PWA Service Worker (Offline App Shell & Asset Cache)
+const CACHE_NAME = 'muse-music-v3';
 
 const STATIC_ASSETS = [
   '/',
@@ -37,6 +37,11 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  // Never intercept or cache Vite dev server on localhost
+  if (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1') {
+    return;
+  }
+
   const req = event.request;
   if (req.method !== 'GET') return;
 
@@ -65,7 +70,7 @@ self.addEventListener('fetch', (event) => {
       }).catch(async () => {
         const cached = (await caches.match('/index.html')) || (await caches.match('/'));
         if (cached) return cached;
-        return new Response('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Melo Offline</title></head><body>Offline</body></html>', {
+        return new Response('<!DOCTYPE html><html><head><meta charset="utf-8"><title>MUSE Offline</title></head><body>Offline</body></html>', {
           headers: { 'Content-Type': 'text/html' }
         });
       })

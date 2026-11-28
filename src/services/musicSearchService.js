@@ -2,11 +2,115 @@
 import { DEFAULT_FALLBACK_COVER, SAMPLE_TRACKS } from '../data/samples.js';
 import { resolveApiUrl } from '../config/api.js';
 
+const YT_ID_CACHE_STORAGE_KEY = 'muse_yt_id_cache_v1';
+const YT_ID_CACHE_MAX = 300;
+const YT_INNERTUBE_CONTEXT = {
+  client: {
+    clientName: 'WEB_REMIX',
+    clientVersion: '1.20231201.01.00',
+    hl: 'en',
+    gl: 'US'
+  }
+};
+
+function extractFirstVideoIdFromInnerTube(data, excludeId = null) {
+  if (!data) return null;
+  const sections =
+    data.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+
+  for (const sec of sections) {
+    const cardShelf = sec.musicCardShelfRenderer;
+    const items = [
+      ...(cardShelf ? [{ musicResponsiveListItemRenderer: cardShelf }] : []),
+      ...(sec.itemSectionRenderer?.contents || []),
+      ...(cardShelf?.contents || [])
+    ];
+    for (const wrapper of items) {
+      const item = wrapper?.musicResponsiveListItemRenderer || wrapper;
+      if (!item) continue;
+      const flex0 = item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+      const playBtn = item.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer;
+      const vid =
+        item.playlistItemData?.videoId ||
+        playBtn?.playNavigationEndpoint?.watchEndpoint?.videoId ||
+        item.onTap?.watchEndpoint?.videoId ||
+        flex0[0]?.navigationEndpoint?.watchEndpoint?.videoId;
+      if (vid && /^[a-zA-Z0-9_-]{11}$/.test(vid) && vid !== excludeId) {
+        return vid;
+      }
+    }
+  }
+  return null;
+}
+
+async function queryInnerTubeSearch(query) {
+  const payload = { context: YT_INNERTUBE_CONTEXT, query };
+
+  // 1. Android Native Java Bridge (runs directly from device IP, zero Vercel bot-blocking)
+  if (typeof window !== 'undefined' && window.AndroidMusicBridge && typeof window.AndroidMusicBridge.fetchInnerTube === 'function') {
+    try {
+      const raw = await new Promise((resolve) => {
+        setTimeout(() => {
+          try {
+            resolve(window.AndroidMusicBridge.fetchInnerTube('search', JSON.stringify(payload)));
+          } catch (e) {
+            resolve('');
+          }
+        }, 0);
+      });
+      if (raw && raw.trim().startsWith('{')) {
+        return JSON.parse(raw);
+      }
+    } catch (e) {}
+  }
+
+  // 2. Vite Dev Proxy (/yt-music/search)
+  const isLocalDev = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  if (isLocalDev && !(typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.())) {
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch('/yt-music/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      if (res.ok) return await res.json();
+    } catch (e) {}
+  }
+
+  return null;
+}
+
 export class MusicSearchService {
   constructor() {
     this.trackCache = new Map();
     this.artistCache = new Map();
     this.youtubeVideoCache = new Map();
+    this.pendingYouTubeLookups = new Map();
+    this.hydrateYouTubeCache();
+  }
+
+  hydrateYouTubeCache() {
+    try {
+      const raw = localStorage.getItem(YT_ID_CACHE_STORAGE_KEY);
+      if (!raw) return;
+      const entries = JSON.parse(raw);
+      if (Array.isArray(entries)) {
+        entries.slice(-YT_ID_CACHE_MAX).forEach(([k, v]) => {
+          if (k && v) this.youtubeVideoCache.set(k, v);
+        });
+      }
+    } catch (e) {}
+  }
+
+  persistYouTubeCache() {
+    try {
+      const entries = Array.from(this.youtubeVideoCache.entries()).slice(-YT_ID_CACHE_MAX);
+      localStorage.setItem(YT_ID_CACHE_STORAGE_KEY, JSON.stringify(entries));
+    } catch (e) {}
   }
 
   /**
@@ -33,7 +137,7 @@ export class MusicSearchService {
           : DEFAULT_FALLBACK_COVER;
 
         // Actual full track duration in seconds (from milliseconds)
-        const fullDuration = t.trackTimeMillis ? Math.round(t.trackTimeMillis / 1000) : (190 + (idx * 15) % 120);
+        const fullDuration = t.trackTimeMillis ? Math.round(t.trackTimeMillis / 1000) : 0;
 
         return {
           id: `real-track-${t.trackId || idx}`,
@@ -45,8 +149,7 @@ export class MusicSearchService {
           genre: t.primaryGenreName || 'Pop',
           releaseDate: t.releaseDate ? t.releaseDate.split('T')[0] : '2024',
           audioUrl: t.previewUrl || null,
-          needsResolution: true, // will fetch exact YouTube audio videoId on play
-          lyrics: `[00:00.00] ${t.trackName} - ${t.artistName}\n[00:08.50] Streaming official audio in High Fidelity on Melo\n[00:18.00] Feel the sound waves elevate every moment\n[00:30.00] Pure ad-free acoustic experience\n[00:44.00] Melo Sound Signature`
+          needsResolution: true // will fetch exact YouTube audio videoId on play
         };
       });
 
@@ -107,38 +210,74 @@ export class MusicSearchService {
   /**
    * Resolves the exact YouTube Video ID for ad-free master playback
    */
-  async resolveYouTubeVideoId(track) {
+  async resolveYouTubeVideoId(track, { customQuery = null, excludeId = null } = {}) {
     if (!track) return null;
-    if (track.youtubeId) return track.youtubeId;
-
-    const cacheKey = `${track.title} ${track.artist}`.toLowerCase();
-    if (this.youtubeVideoCache.has(cacheKey)) {
-      return this.youtubeVideoCache.get(cacheKey);
-    }
-
-    try {
-      const q = `${track.title} ${track.artist}`;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
-
-      const res = await fetch(resolveApiUrl(`/api/youtube-search?q=${encodeURIComponent(q)}`), {
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.videoId) {
-          this.youtubeVideoCache.set(cacheKey, data.videoId);
-          track.youtubeId = data.videoId;
-          return data.videoId;
-        }
+    if (!customQuery && !excludeId) {
+      const directId = track.youtubeId || track.videoId ||
+        (typeof track.id === 'string' && track.id.startsWith('yt-') && track.id.length === 14 ? track.id.slice(3) : null);
+      if (directId) {
+        track.youtubeId = directId;
+        return directId;
       }
-    } catch (err) {
-      console.warn('Failed to resolve YouTube ID:', err);
     }
 
-    return null;
+    const q = (customQuery || `${track.title || ''} ${track.artist || ''}`).trim();
+    if (!q) return null;
+    const cacheKey = q.toLowerCase();
+
+    if (!excludeId && this.youtubeVideoCache.has(cacheKey)) {
+      const cachedId = this.youtubeVideoCache.get(cacheKey);
+      this.youtubeVideoCache.delete(cacheKey);
+      this.youtubeVideoCache.set(cacheKey, cachedId);
+      track.youtubeId = cachedId;
+      return cachedId;
+    }
+
+    if (!excludeId && this.pendingYouTubeLookups.has(cacheKey)) {
+      return this.pendingYouTubeLookups.get(cacheKey);
+    }
+
+    const lookupPromise = (async () => {
+      try {
+        // Tier 1: Direct YouTube Music InnerTube Search (exact PC engine parity)
+        const ytMusicData = await queryInnerTubeSearch(q);
+        const innerTubeId = extractFirstVideoIdFromInnerTube(ytMusicData, excludeId);
+        if (innerTubeId) {
+          this.youtubeVideoCache.set(cacheKey, innerTubeId);
+          this.persistYouTubeCache();
+          track.youtubeId = innerTubeId;
+          return innerTubeId;
+        }
+
+        // Tier 2: Vercel serverless YouTube search fallback
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(resolveApiUrl(`/api/youtube-search?q=${encodeURIComponent(q)}`), {
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const data = await res.json();
+          if (data.videoId && data.videoId !== excludeId) {
+            this.youtubeVideoCache.set(cacheKey, data.videoId);
+            this.persistYouTubeCache();
+            track.youtubeId = data.videoId;
+            return data.videoId;
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to resolve YouTube ID:', err);
+      } finally {
+        this.pendingYouTubeLookups.delete(cacheKey);
+      }
+      return null;
+    })();
+
+    if (!excludeId) {
+      this.pendingYouTubeLookups.set(cacheKey, lookupPromise);
+    }
+    return lookupPromise;
   }
 
   /**
@@ -185,8 +324,7 @@ export class MusicSearchService {
                   cover: t.cover || DEFAULT_FALLBACK_COVER,
                   genre: t.genre || 'Radio Mix',
                   audioUrl: t.previewUrl || null,
-                  needsResolution: true,
-                  lyrics: `[00:00.00] ${t.title} - ${t.artist}\n[00:10.00] MUSE Up Next Radio Mix`
+                  needsResolution: true
                 });
               }
             });
@@ -216,8 +354,7 @@ export class MusicSearchService {
                 cover: t.artworkUrl100 ? t.artworkUrl100.replace('100x100bb', '600x600bb') : DEFAULT_FALLBACK_COVER,
                 genre: t.primaryGenreName || track.genre || 'Pop',
                 audioUrl: t.previewUrl || null,
-                needsResolution: true,
-                lyrics: `[00:00.00] ${t.trackName} - ${t.artistName}\n[00:10.00] MUSE Up Next Radio`
+                needsResolution: true
               });
             }
           });

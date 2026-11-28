@@ -1,8 +1,48 @@
 // Enterprise Storage Layer (Liking Auto-Downloads, Custom Playlists & IndexedDB Offline Audio)
 import { get, set, del, entries } from 'idb-keyval';
-import { db } from '../config/firebase.js';
+import { auth, db } from '../config/firebase.js';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { DEFAULT_FALLBACK_COVER } from '../data/samples.js';
 import { musicSearchService } from './musicSearchService.js';
+
+const DEVICE_ID_KEY = 'muse_device_id';
+const PENDING_CLOUD_SYNC_KEY = 'muse_pending_cloud_sync';
+
+export function getOrCreateDeviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_KEY);
+    if (!id) {
+      id = `mobile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
+  } catch (e) {
+    return `mobile-${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+
+function normalizeTrackSchema(t) {
+  if (!t || typeof t !== 'object') return t;
+  const rawVid = t.youtubeId || t.videoId ||
+    (typeof t.id === 'string' && t.id.startsWith('yt-') ? t.id.slice(3) : '');
+  const cleanVid = rawVid ? String(rawVid).trim() : null;
+  const dur = Number(t.duration) || 0;
+  const mins = Math.floor(dur / 60);
+  const secs = Math.floor(dur % 60);
+  const durFmt = t.durationFormatted || (dur > 0 ? `${mins}:${secs < 10 ? '0' : ''}${secs}` : '');
+  return {
+    ...t,
+    id: t.id || (cleanVid ? `yt-${cleanVid}` : `trk-${Date.now()}`),
+    videoId: cleanVid || t.videoId || null,
+    youtubeId: cleanVid || t.youtubeId || null,
+    title: t.title || '',
+    artist: t.artist || '',
+    album: t.album || '',
+    duration: dur,
+    durationFormatted: durFmt,
+    cover: t.cover || DEFAULT_FALLBACK_COVER
+  };
+}
 
 const KEYS = {
   USER_PROFILE: 'melo_user_profile',
@@ -12,7 +52,8 @@ const KEYS = {
   RECENT_HISTORY: 'melo_recent_history',
   DEVICE_MUSIC: 'melo_device_music',
   OFFLINE_AUDIO_PREFIX: 'melo_offline_audio_',
-  PLAYBACK_SESSION: 'melo_playback_session'
+  PLAYBACK_SESSION: 'melo_playback_session',
+  SEARCH_HISTORY: 'muse_search_history'
 };
 
 export const Storage = {
@@ -56,9 +97,44 @@ export const Storage = {
 
   clearSession() {
     try {
-      localStorage.removeItem(KEYS.USER_PROFILE);
-      localStorage.removeItem(KEYS.FAVORITE_ARTISTS);
-      localStorage.removeItem('melo_onboarding_completed');
+      if (this._cloudSyncTimer) {
+        clearTimeout(this._cloudSyncTimer);
+        this._cloudSyncTimer = null;
+      }
+      const fixedKeys = [
+        KEYS.USER_PROFILE,
+        KEYS.FAVORITE_ARTISTS,
+        'melo_onboarding_completed',
+        KEYS.LIKED_SONGS,
+        KEYS.PLAYLISTS,
+        KEYS.RECENT_HISTORY,
+        KEYS.PLAYBACK_SESSION,
+        KEYS.SEARCH_HISTORY,
+        PENDING_CLOUD_SYNC_KEY,
+        'muse_last_local_mutation_at',
+        'muse_artist_meta_cache_v1',
+        'muse_lyrics_offsets_v1',
+        'melo_spotlight_cycle',
+        'muse_yt_id_cache_v1',
+        'muse_pending_welcome_payload'
+      ];
+      fixedKeys.forEach((k) => {
+        try { localStorage.removeItem(k); } catch (e) {}
+      });
+      // Remove any per-user/session dynamic keys while preserving non-personal device id
+      try {
+        Object.keys(localStorage).forEach((k) => {
+          if (
+            k !== DEVICE_ID_KEY &&
+            (k.startsWith('muse_welcome_sent_') || k.startsWith('melo_') || k.startsWith('muse_'))
+          ) {
+            localStorage.removeItem(k);
+          }
+        });
+      } catch (e) {}
+      window.dispatchEvent(new CustomEvent('melo-liked-changed'));
+      window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+      window.dispatchEvent(new CustomEvent('melo-recent-changed'));
     } catch (e) {
       console.error('Failed to clear session', e);
     }
@@ -88,6 +164,40 @@ export const Storage = {
   },
 
   // --- FAVORITE ARTISTS ---
+  getArtistMetadataCache() {
+    try {
+      const raw = localStorage.getItem('muse_artist_meta_cache_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  },
+
+  cacheArtistsMetadata(artists = []) {
+    if (!Array.isArray(artists) || artists.length === 0) return;
+    try {
+      const current = this.getArtistMetadataCache();
+      let changed = false;
+      artists.forEach((art) => {
+        if (art && typeof art === 'object' && (art.id || art.name)) {
+          const key = String(art.id || art.name);
+          current[key] = {
+            id: art.id || key,
+            name: art.name || key,
+            genre: art.genre || 'Artist',
+            photo: art.photo || '',
+            topSongs: Array.isArray(art.topSongs) ? art.topSongs : []
+          };
+          changed = true;
+        }
+      });
+      if (changed) {
+        localStorage.setItem('muse_artist_meta_cache_v1', JSON.stringify(current));
+      }
+    } catch (e) {}
+  },
+
   getFavoriteArtists() {
     try {
       const data = localStorage.getItem(KEYS.FAVORITE_ARTISTS);
@@ -99,11 +209,24 @@ export const Storage = {
 
   setFavoriteArtists(artistIds) {
     try {
+      if (Array.isArray(artistIds)) {
+        this.cacheArtistsMetadata(artistIds);
+      }
       localStorage.setItem(KEYS.FAVORITE_ARTISTS, JSON.stringify(artistIds));
+      window.dispatchEvent(new CustomEvent('melo-artists-changed', { detail: { artistIds } }));
       this.syncUserDataToCloud();
     } catch (e) {
       console.error('Failed to save favorite artists', e);
     }
+  },
+
+  toggleFavoriteArtist(artistId) {
+    if (!artistId) return false;
+    const current = this.getFavoriteArtists();
+    const exists = current.includes(artistId);
+    const updated = exists ? current.filter(id => id !== artistId) : [...current, artistId];
+    this.setFavoriteArtists(updated);
+    return !exists;
   },
 
   // --- LIKING = AUTOMATIC OFFLINE DOWNLOAD ---
@@ -116,9 +239,32 @@ export const Storage = {
     }
   },
 
-  isSongLiked(trackId) {
+  // --- DEDUPLICATED TRACK IDENTITY MATCHING (ID, YouTube videoId, or Title+Artist) ---
+  isSameTrack(a, b) {
+    if (!a || !b) return false;
+    if (typeof a === 'string') {
+      const cleanId = a.replace(/^yt-/, '');
+      return String(b.id) === a || (b.videoId && String(b.videoId) === cleanId) || (b.youtubeId && String(b.youtubeId) === cleanId);
+    }
+    if (typeof b === 'string') {
+      return this.isSameTrack(b, a);
+    }
+    if (a.id && b.id && String(a.id) === String(b.id)) return true;
+    const vidA = String(a.videoId || a.youtubeId || (typeof a.id === 'string' && a.id.startsWith('yt-') ? a.id.slice(3) : '') || '').trim();
+    const vidB = String(b.videoId || b.youtubeId || (typeof b.id === 'string' && b.id.startsWith('yt-') ? b.id.slice(3) : '') || '').trim();
+    if (vidA && vidB && vidA === vidB) return true;
+    const tA = (a.title || '').trim().toLowerCase();
+    const tB = (b.title || '').trim().toLowerCase();
+    const artA = (a.artist || '').trim().toLowerCase();
+    const artB = (b.artist || '').trim().toLowerCase();
+    if (tA && tB && tA === tB && artA && artB && (artA.includes(artB) || artB.includes(artA))) return true;
+    return false;
+  },
+
+  isSongLiked(trackOrId) {
+    if (!trackOrId) return false;
     const list = this.getLikedSongs();
-    return list.some(item => item.id === trackId);
+    return list.some(item => this.isSameTrack(trackOrId, item));
   },
 
   async isTrackDownloaded(trackId) {
@@ -142,15 +288,19 @@ export const Storage = {
    * Toggling like automatically triggers background download of audio to IndexedDB
    */
   async toggleLikeSong(track) {
+    if (!track) return false;
     let list = this.getLikedSongs();
-    const exists = list.some(item => item.id === track.id);
+    const existingItem = list.find(item => this.isSameTrack(item, track));
 
-    if (exists) {
+    if (existingItem) {
       // Remove from liked & remove cached audio blob
-      list = list.filter(item => item.id !== track.id);
+      list = list.filter(item => !this.isSameTrack(item, track));
       localStorage.setItem(KEYS.LIKED_SONGS, JSON.stringify(list));
       try {
-        await del(`${KEYS.OFFLINE_AUDIO_PREFIX}${track.id}`);
+        await del(`${KEYS.OFFLINE_AUDIO_PREFIX}${existingItem.id}`);
+        if (track.id && track.id !== existingItem.id) {
+          await del(`${KEYS.OFFLINE_AUDIO_PREFIX}${track.id}`);
+        }
       } catch (e) {}
       this.syncUserDataToCloud();
 
@@ -171,9 +321,12 @@ export const Storage = {
       const resolvedYoutubeId = track.youtubeId || (activeTrack?.id === track.id ? activeTrack.youtubeId : null);
 
       // Add to liked songs (starts as downloading)
+      const activeVid = resolvedYoutubeId || track.youtubeId || track.videoId ||
+        (typeof track.id === 'string' && track.id.startsWith('yt-') ? track.id.slice(3) : null);
       const likedTrack = {
         ...track,
-        youtubeId: resolvedYoutubeId || track.youtubeId || null,
+        videoId: activeVid || track.videoId || null,
+        youtubeId: activeVid || track.youtubeId || null,
         likedAt: Date.now(),
         isDownloaded: false
       };
@@ -191,13 +344,14 @@ export const Storage = {
         detail: { trackId: track.id, isLiked: true, track: likedTrack }
       }));
 
-      // Resolve YouTube master stream ID in background if missing so full song is always ready
+      // Resolve master stream ID in background if missing so full song is always ready
       if (!likedTrack.youtubeId && navigator.onLine) {
         musicSearchService.resolveYouTubeVideoId(likedTrack).then(yId => {
           if (yId) {
             let cur = Storage.getLikedSongs();
-            cur = cur.map(t => t.id === likedTrack.id ? { ...t, youtubeId: yId } : t);
+            cur = cur.map(t => t.id === likedTrack.id ? { ...t, youtubeId: yId, videoId: t.videoId || yId } : t);
             localStorage.setItem(KEYS.LIKED_SONGS, JSON.stringify(cur));
+            Storage.syncUserDataToCloud();
           }
         }).catch(() => {});
       }
@@ -361,17 +515,37 @@ export const Storage = {
   },
 
   // --- CUSTOM PLAYLISTS (Replaces Offline Vault) ---
+  normalizePlaylistBranding(playlists) {
+    if (!Array.isArray(playlists)) return { list: [], changed: false };
+    let changed = false;
+    const list = playlists.map((pl) => {
+      if (pl && typeof pl.description === 'string' && /\bon\s+melo\b/i.test(pl.description)) {
+        changed = true;
+        return { ...pl, description: pl.description.replace(/\bon\s+melo\b/gi, 'on MUSE') };
+      }
+      return pl;
+    });
+    return { list, changed };
+  },
+
   getPlaylists() {
     try {
       const data = localStorage.getItem(KEYS.PLAYLISTS);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        const { list, changed } = this.normalizePlaylistBranding(parsed);
+        if (changed) {
+          localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(list));
+        }
+        return list;
+      }
 
       // Initial default starter playlist (starts completely empty so user can add custom songs)
       const defaultPlaylists = [
         {
           id: 'playlist-favorites',
           title: 'My Favorites',
-          description: 'Personal custom playlist on Melo',
+          description: 'Personal custom playlist on MUSE',
           createdAt: Date.now(),
           tracks: []
         }
@@ -388,13 +562,14 @@ export const Storage = {
     const newPlaylist = {
       id: `playlist-${Date.now()}`,
       title: title.trim() || 'My Playlist',
-      description: description.trim() || 'Custom curated playlist on Melo',
+      description: description.trim() || 'Custom curated playlist on MUSE',
       createdAt: Date.now(),
       tracks: []
     };
     playlists.unshift(newPlaylist);
     localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
-    this.syncUserDataToCloud();
+    window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+    this.scheduleCloudSync();
     return newPlaylist;
   },
 
@@ -405,7 +580,7 @@ export const Storage = {
       pl = {
         id: playlistId,
         title: playlistMeta?.title || 'Personal Mix',
-        description: playlistMeta?.description || 'Curated personal playlist on Melo',
+        description: playlistMeta?.description || 'Curated personal playlist on MUSE',
         cover: playlistMeta?.cover || track.cover,
         createdAt: Date.now(),
         tracks: playlistMeta?.tracks ? [...playlistMeta.tracks] : []
@@ -413,17 +588,71 @@ export const Storage = {
       playlists.unshift(pl);
     }
 
-    if (!pl.tracks.some(t => t.id === track.id)) {
+    if (!pl.tracks.some(t => this.isSameTrack(t, track))) {
       pl.tracks.push(track);
+      if (track.cover && !pl.cover) {
+        pl.cover = track.cover;
+      }
       localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
 
       // Automatically download audio into IndexedDB for offline zero-data playback!
       this.downloadAudioForOffline(track);
 
-      this.syncUserDataToCloud();
+      window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+      this.scheduleCloudSync();
       return true;
     }
     return false;
+  },
+
+  /**
+   * Bulk-adds queue tracks to a playlist with strict deduplication (Desktop playerStore parity)
+   */
+  addTracksToPlaylist(playlistId, tracks = []) {
+    if (!playlistId || !Array.isArray(tracks) || tracks.length === 0) {
+      return { addedCount: 0, skippedCount: tracks?.length || 0, playlist: null };
+    }
+    const playlists = this.getPlaylists();
+    const pl = playlists.find(p => p.id === playlistId);
+    if (!pl) {
+      return { addedCount: 0, skippedCount: tracks.length, playlist: null };
+    }
+    if (!Array.isArray(pl.tracks)) pl.tracks = [];
+
+    let addedCount = 0;
+    let skippedCount = 0;
+    const newlyAdded = [];
+
+    for (const track of tracks) {
+      if (!track) continue;
+      const alreadyExists = pl.tracks.some(existing => this.isSameTrack(existing, track));
+      if (alreadyExists) {
+        skippedCount++;
+      } else {
+        const cleanTrack = { ...track };
+        pl.tracks.push(cleanTrack);
+        newlyAdded.push(cleanTrack);
+        if (cleanTrack.cover && !pl.cover) {
+          pl.cover = cleanTrack.cover;
+        }
+        addedCount++;
+      }
+    }
+
+    if (addedCount > 0) {
+      localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
+      window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+      this.scheduleCloudSync();
+      newlyAdded.slice(0, 12).forEach(t => {
+        try {
+          if (t && !(t.source === 'device' || t.isDeviceTrack)) {
+            this.downloadAudioForOffline(t);
+          }
+        } catch (e) {}
+      });
+    }
+
+    return { addedCount, skippedCount, playlist: pl };
   },
 
   removeTrackFromPlaylist(playlistId, trackId) {
@@ -432,8 +661,10 @@ export const Storage = {
     if (!pl) return false;
 
     pl.tracks = pl.tracks.filter(t => t.id !== trackId);
+    pl.cover = pl.tracks[0]?.cover || '';
     localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
-    this.syncUserDataToCloud();
+    window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+    this.scheduleCloudSync();
     return true;
   },
 
@@ -441,7 +672,8 @@ export const Storage = {
     let playlists = this.getPlaylists();
     playlists = playlists.filter(p => p.id !== playlistId);
     localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
-    this.syncUserDataToCloud();
+    window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+    this.scheduleCloudSync();
     return true;
   },
 
@@ -556,7 +788,7 @@ export const Storage = {
     }
   },
 
-  // --- RECENT HISTORY ---
+  // --- RECENT HISTORY (34-track FIFO) ---
   getRecentHistory() {
     try {
       const data = localStorage.getItem(KEYS.RECENT_HISTORY);
@@ -567,40 +799,303 @@ export const Storage = {
   },
 
   addRecentSong(track) {
+    if (!track || !track.title) return;
     let list = this.getRecentHistory();
     list = list.filter(t => t.id !== track.id);
-    list.unshift(track);
+    list.unshift({
+      ...track,
+      playedAt: Date.now()
+    });
     if (list.length > 34) list = list.slice(0, 34);
     localStorage.setItem(KEYS.RECENT_HISTORY, JSON.stringify(list));
+    window.dispatchEvent(new CustomEvent('melo-recent-changed'));
+    this.scheduleCloudSync();
   },
 
-  // --- CLOUD SYNC FOR MULTI-USER CAPABILITY ---
-  async syncUserDataToCloud() {
-    const profile = this.getUserProfile();
-    if (!profile || !profile.uid || !profile.isLoggedIn) return;
-
+  clearRecentHistory() {
     try {
-      if (!db) return;
-      const userRef = doc(db, 'users', profile.uid);
+      localStorage.removeItem(KEYS.RECENT_HISTORY);
+      window.dispatchEvent(new CustomEvent('melo-recent-changed'));
+      this.scheduleCloudSync();
+    } catch (e) {}
+  },
+
+  // --- SEARCH HISTORY (9-query FIFO) ---
+  getSearchHistory() {
+    try {
+      const data = localStorage.getItem(KEYS.SEARCH_HISTORY);
+      const parsed = data ? JSON.parse(data) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 9) : [];
+    } catch (e) {
+      return [];
+    }
+  },
+
+  addSearchHistory(query) {
+    const trimmed = (query || '').trim();
+    if (!trimmed) return;
+    const current = this.getSearchHistory();
+    const filtered = current.filter(item => item.toLowerCase() !== trimmed.toLowerCase());
+    const next = [trimmed, ...filtered].slice(0, 9);
+    localStorage.setItem(KEYS.SEARCH_HISTORY, JSON.stringify(next));
+  },
+
+  removeSearchHistory(query) {
+    const trimmed = (query || '').trim().toLowerCase();
+    const next = this.getSearchHistory().filter(item => item.toLowerCase() !== trimmed);
+    localStorage.setItem(KEYS.SEARCH_HISTORY, JSON.stringify(next));
+  },
+
+  clearSearchHistory() {
+    localStorage.removeItem(KEYS.SEARCH_HISTORY);
+  },
+
+  // --- CLOUD HYDRATION & REAL-TIME SYNC ---
+  _isApplyingCloudUpdate: false,
+
+  setFavoriteArtistsFromCloud(artistIds) {
+    if (!Array.isArray(artistIds)) return;
+    this._isApplyingCloudUpdate = true;
+    try {
+      this.cacheArtistsMetadata(artistIds);
+      localStorage.setItem(KEYS.FAVORITE_ARTISTS, JSON.stringify(artistIds));
+      if (artistIds.length >= 3) {
+        localStorage.setItem('melo_onboarding_completed', 'true');
+      }
+      window.dispatchEvent(new CustomEvent('melo-artists-changed', { detail: { artistIds } }));
+    } finally {
+      this._isApplyingCloudUpdate = false;
+    }
+  },
+
+  setLikedSongsFromCloud(tracks) {
+    if (!Array.isArray(tracks)) return;
+    this._isApplyingCloudUpdate = true;
+    try {
+      const normalized = tracks.map(normalizeTrackSchema).filter(Boolean);
+      localStorage.setItem(KEYS.LIKED_SONGS, JSON.stringify(normalized));
+      window.dispatchEvent(new CustomEvent('melo-liked-changed'));
+    } finally {
+      this._isApplyingCloudUpdate = false;
+    }
+  },
+
+  setPlaylistsFromCloud(playlists) {
+    if (!Array.isArray(playlists)) return;
+    this._isApplyingCloudUpdate = true;
+    try {
+      const sanitized = playlists.map(pl => ({
+        ...pl,
+        tracks: Array.isArray(pl?.tracks) ? pl.tracks.map(normalizeTrackSchema).filter(Boolean) : []
+      }));
+      const { list } = this.normalizePlaylistBranding(sanitized);
+      localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(list));
+      window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+    } finally {
+      this._isApplyingCloudUpdate = false;
+    }
+  },
+
+  setRecentHistoryFromCloud(recent) {
+    if (!Array.isArray(recent)) return;
+    this._isApplyingCloudUpdate = true;
+    try {
+      const normalized = recent.slice(0, 34).map(normalizeTrackSchema).filter(Boolean);
+      localStorage.setItem(KEYS.RECENT_HISTORY, JSON.stringify(normalized));
+      window.dispatchEvent(new CustomEvent('melo-recent-changed'));
+    } finally {
+      this._isApplyingCloudUpdate = false;
+    }
+  },
+
+  _cloudSyncTimer: null,
+  scheduleCloudSync() {
+    if (this._isApplyingCloudUpdate) return;
+    try { localStorage.setItem('muse_last_local_mutation_at', String(Date.now())); } catch (e) {}
+    if (this._cloudSyncTimer) clearTimeout(this._cloudSyncTimer);
+    this._cloudSyncTimer = setTimeout(() => {
+      this.syncUserDataToCloud();
+    }, 350);
+  },
+
+  hasPendingCloudSync() {
+    try {
+      return localStorage.getItem(PENDING_CLOUD_SYNC_KEY) === '1';
+    } catch (e) {
+      return false;
+    }
+  },
+
+  async flushPendingCloudSync() {
+    if (this.hasPendingCloudSync()) {
+      await this.syncUserDataToCloud();
+    }
+  },
+
+  async syncUserDataToCloud() {
+    if (this._isApplyingCloudUpdate) return;
+    const profile = this.getUserProfile();
+    const uid = auth?.currentUser?.uid || profile?.uid;
+    if (!uid || !profile?.isLoggedIn || profile?.isGuest) return;
+
+    // Wait for Firebase Auth user if not yet ready, marking pending sync to flush on auth/online
+    if (!auth?.currentUser || !db || !navigator.onLine) {
+      try { localStorage.setItem(PENDING_CLOUD_SYNC_KEY, '1'); } catch (e) {}
+      return;
+    }
+
+    const deviceId = getOrCreateDeviceId();
+    const nowTs = Date.now();
+    try { localStorage.setItem('muse_last_local_mutation_at', String(nowTs)); } catch (e) {}
+    try {
+      const userRef = doc(db, 'users', uid);
+      const serializeTrack = (t, extra = {}) => {
+        const norm = normalizeTrackSchema(t);
+        return {
+          id: norm.id,
+          videoId: norm.videoId || null,
+          youtubeId: norm.youtubeId || null,
+          title: norm.title || '',
+          artist: norm.artist || '',
+          album: norm.album || '',
+          duration: norm.duration || 0,
+          durationFormatted: norm.durationFormatted || '',
+          cover: norm.cover || '',
+          audioUrl: norm.audioUrl || null,
+          ...extra
+        };
+      };
+
+      const serializedPlaylists = this.getPlaylists().map(pl => ({
+        ...pl,
+        tracks: Array.isArray(pl?.tracks) ? pl.tracks.map(t => serializeTrack(t)) : []
+      }));
+
       await setDoc(userRef, {
-        likedSongs: this.getLikedSongs().map(t => ({
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          album: t.album,
-          duration: t.duration,
-          cover: t.cover,
-          audioUrl: t.audioUrl
-        })),
-        playlists: this.getPlaylists(),
+        likedSongs: this.getLikedSongs().map(t => serializeTrack(t, { likedAt: t.likedAt || nowTs })),
+        playlists: serializedPlaylists,
         favoriteArtists: this.getFavoriteArtists(),
-        updatedAt: Date.now()
+        recentActivity: this.getRecentHistory().slice(0, 34).map(t => serializeTrack(t, { playedAt: t.playedAt || nowTs })),
+        lastUpdatedByDeviceId: deviceId,
+        updatedAt: nowTs
       }, { merge: true });
+
+      try { localStorage.removeItem(PENDING_CLOUD_SYNC_KEY); } catch (e) {}
+      return true;
     } catch (err) {
       console.warn('Cloud sync to Firestore postponed:', err);
+      try { localStorage.setItem(PENDING_CLOUD_SYNC_KEY, '1'); } catch (e) {}
+      return false;
+    }
+  },
+
+  _buildSyncSignature({ favoriteArtists = [], likedSongs = [], playlists = [], recentActivity = [] }) {
+    const normArtist = (a) => (typeof a === 'string' ? a : (a?.id || a?.name || '')).toString().trim().toLowerCase();
+    const normTrack = (t) => {
+      if (!t || typeof t !== 'object') return '';
+      const vid = t.videoId || t.youtubeId || '';
+      return `${t.id || ''}|${vid}|${(t.title || '').trim().toLowerCase()}`;
+    };
+    const normPl = (p) => {
+      if (!p || typeof p !== 'object') return '';
+      const tr = Array.isArray(p.tracks) ? p.tracks.map(normTrack).join(',') : '';
+      return `${p.id || ''}|${(p.title || '').trim()}|${tr}`;
+    };
+    return JSON.stringify({
+      artists: (Array.isArray(favoriteArtists) ? favoriteArtists : []).map(normArtist).filter(Boolean).sort(),
+      liked: (Array.isArray(likedSongs) ? likedSongs : []).map(normTrack).filter(Boolean).sort(),
+      playlists: (Array.isArray(playlists) ? playlists : []).map(normPl).filter(Boolean).sort(),
+      recent: (Array.isArray(recentActivity) ? recentActivity : []).slice(0, 34).map(normTrack).filter(Boolean)
+    });
+  },
+
+  async checkAndSyncWithCloud({ onPhase } = {}) {
+    const profile = this.getUserProfile();
+    const uid = auth?.currentUser?.uid || profile?.uid;
+    if (!uid || !profile?.isLoggedIn || profile?.isGuest) {
+      return { status: 'unauthenticated' };
+    }
+    if (!navigator.onLine) {
+      return { status: 'offline' };
+    }
+    if (!auth?.currentUser || !db) {
+      return { status: 'unavailable' };
+    }
+
+    if (onPhase) onPhase('checking');
+
+    const localState = {
+      favoriteArtists: this.getFavoriteArtists(),
+      likedSongs: this.getLikedSongs(),
+      playlists: this.getPlaylists(),
+      recentActivity: this.getRecentHistory().slice(0, 34)
+    };
+    const localSig = this._buildSyncSignature(localState);
+    const localUpdatedAt = Number(localStorage.getItem('muse_last_local_mutation_at') || 0);
+
+    try {
+      const userRef = doc(db, 'users', uid);
+      const [snap] = await Promise.all([
+        getDoc(userRef),
+        new Promise((r) => setTimeout(r, 450))
+      ]);
+
+      if (!snap.exists()) {
+        if (onPhase) onPhase('syncing');
+        const ok = await this.syncUserDataToCloud();
+        return ok ? { status: 'synced', direction: 'upload' } : { status: 'error' };
+      }
+
+      const cloudData = snap.data() || {};
+      const cloudState = {
+        favoriteArtists: Array.isArray(cloudData.favoriteArtists) ? cloudData.favoriteArtists : [],
+        likedSongs: Array.isArray(cloudData.likedSongs) ? cloudData.likedSongs : [],
+        playlists: Array.isArray(cloudData.playlists) ? cloudData.playlists : [],
+        recentActivity: Array.isArray(cloudData.recentActivity) ? cloudData.recentActivity : []
+      };
+      const cloudSig = this._buildSyncSignature(cloudState);
+      const pendingLocal = this.hasPendingCloudSync();
+
+      if (localSig === cloudSig && !pendingLocal) {
+        return { status: 'in-sync' };
+      }
+
+      if (onPhase) onPhase('syncing');
+      const cloudUpdatedAt = Number(cloudData.updatedAt || 0);
+
+      if (pendingLocal || localUpdatedAt > cloudUpdatedAt) {
+        const ok = await this.syncUserDataToCloud();
+        await new Promise((r) => setTimeout(r, 380));
+        return ok ? { status: 'synced', direction: 'upload' } : { status: 'error' };
+      } else {
+        if (Array.isArray(cloudData.favoriteArtists) && cloudData.favoriteArtists.length > 0) {
+          this.setFavoriteArtistsFromCloud(cloudData.favoriteArtists);
+        }
+        if (Array.isArray(cloudData.likedSongs)) {
+          this.setLikedSongsFromCloud(cloudData.likedSongs);
+        }
+        if (Array.isArray(cloudData.playlists)) {
+          this.setPlaylistsFromCloud(cloudData.playlists);
+        }
+        if (Array.isArray(cloudData.recentActivity)) {
+          this.setRecentHistoryFromCloud(cloudData.recentActivity);
+        }
+        try { localStorage.removeItem(PENDING_CLOUD_SYNC_KEY); } catch (e) {}
+        await new Promise((r) => setTimeout(r, 380));
+        return { status: 'synced', direction: 'download' };
+      }
+    } catch (err) {
+      console.warn('Check & sync failed:', err);
+      return { status: 'error', error: err?.message || 'Sync failed' };
     }
   }
 };
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    Storage.flushPendingCloudSync().catch(() => {});
+  });
+}
 
 Storage.getDeviceTracks().catch(() => {});
 

@@ -34,26 +34,71 @@ function evaluatePasswordStrength(password) {
 export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
   let mode = 'signup'; // 'signup' | 'login' | 'otp'
   let isOpen = false;
+  let isEntryLoading = false;
+  let entryTimer = null;
+  let closeTimer = null;
   let showPassword = false;
   let isLoading = false;
   let errorMessage = '';
+  let infoMessage = '';
   let showGoogleFallback = false;
   let fallbackType = 'google'; // 'google' | 'no-account'
   let pendingEmail = '';
   let pendingName = '';
-  let formData = { name: '', email: '', pass: '' };
+  let resendCooldown = 0;
+  let resendInterval = null;
+  let formData = { name: '', email: '', pass: '', otp: '' };
+
+  function escapeAuthHtml(val) {
+    return String(val || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function startResendCooldown() {
+    if (resendInterval) clearInterval(resendInterval);
+    resendCooldown = 30;
+    resendInterval = setInterval(() => {
+      resendCooldown = Math.max(0, resendCooldown - 1);
+      const resendBtn = container.querySelector('#btn-otp-resend');
+      if (resendBtn) {
+        resendBtn.disabled = resendCooldown > 0;
+        resendBtn.textContent = resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Code';
+        resendBtn.style.opacity = resendCooldown > 0 ? '0.5' : '1';
+      }
+      if (resendCooldown <= 0 && resendInterval) {
+        clearInterval(resendInterval);
+        resendInterval = null;
+      }
+    }, 1000);
+  }
 
   function saveInputValues() {
     const nameEl = container.querySelector('#auth-name-input');
     const emailEl = container.querySelector('#auth-email-input');
     const passEl = container.querySelector('#auth-pass-input');
+    const otpEl = container.querySelector('#auth-otp-input');
     if (nameEl) formData.name = nameEl.value;
     if (emailEl) formData.email = emailEl.value;
     if (passEl) formData.pass = passEl.value;
+    if (otpEl) formData.otp = otpEl.value.replace(/\D/g, '').slice(0, 6);
   }
 
-  function render() {
-    // Keep parent container active when modal is open
+  function renderOtpDigitSlots(code = '') {
+    const clean = String(code || '').replace(/\D/g, '').slice(0, 6);
+    const activeSlot = Math.min(clean.length, 5);
+    return Array.from({ length: 6 }, (_, i) => {
+      const ch = clean[i] || '';
+      const isFilled = Boolean(ch);
+      const isActive = i === activeSlot && clean.length < 6;
+      return `<div class="otp-digit-box ${isFilled ? 'is-filled' : ''} ${isActive ? 'is-active' : ''}" data-slot="${i}">${ch || ''}</div>`;
+    }).join('');
+  }
+
+  function render({ animateOpen = false } = {}) {
+    clearTimeout(closeTimer);
     if (isOpen) {
       container.classList.add('active');
     } else {
@@ -61,22 +106,30 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
     }
 
     container.innerHTML = `
-      <div class="auth-modal-sheet ${isOpen ? 'open' : ''}" id="auth-modal-sheet">
-        <div class="auth-modal-card">
-          <!-- Header -->
-          <div class="auth-modal-header">
-            <div>
-              <span style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary);">
-                ${mode === 'otp' ? 'Step 2 of 2: Security Verification' : 'Cloud Membership'}
-              </span>
-              <h3 class="auth-modal-title" id="auth-title">
-                ${mode === 'otp' ? 'Verify Your Email' : mode === 'signup' ? 'Create Account' : 'Welcome Back'}
-              </h3>
-            </div>
-            <button class="btn-circle-nav" id="btn-close-auth" type="button" title="Close">
-              ${Icons.close(18)}
-            </button>
+      <div class="auth-modal-sheet muse-bottom-sheet ${(isOpen && !animateOpen) ? 'open' : ''}" id="auth-modal-sheet">
+        <div class="auth-modal-card muse-sheet-card ${isEntryLoading ? 'is-loading-phase' : 'is-ready-phase'}" id="auth-modal-card">
+          <div class="sheet-drag-handle"></div>
+
+          <div class="sheet-loading-wrap">
+            <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
+            <span>${mode === 'login' ? 'Opening sign in...' : 'Preparing account portal...'}</span>
           </div>
+
+          <div class="sheet-content-wrap">
+            <!-- Header -->
+            <div class="auth-modal-header">
+              <div>
+                <span style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary);">
+                  ${mode === 'otp' ? 'Step 2 of 2: Security Verification' : 'Cloud Membership'}
+                </span>
+                <h3 class="auth-modal-title" id="auth-title">
+                  ${mode === 'otp' ? 'Verify Your Email' : mode === 'signup' ? 'Create Account' : 'Welcome Back'}
+                </h3>
+              </div>
+              <button class="btn-circle-nav" id="btn-close-auth" type="button" title="Close">
+                ${Icons.close(18)}
+              </button>
+            </div>
 
           <p style="font-size: 13.5px; color: var(--text-secondary); margin-top: -6px;" id="auth-desc">
             ${mode === 'otp'
@@ -86,11 +139,16 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
               : 'Log in to continue listening to your personalized music stream.'}
           </p>
 
-          <!-- Error Alert Banner -->
+          <!-- Error / Info Alert Banner -->
           ${errorMessage ? `
             <div style="background: rgba(229, 57, 53, 0.08); border: 1px solid rgba(229, 57, 53, 0.25); border-radius: 14px; padding: 10px 14px; font-size: 13px; color: #D32F2F; display: flex; align-items: center; gap: 8px;">
               ${Icons.close(14)}
               <span>${errorMessage}</span>
+            </div>
+          ` : infoMessage ? `
+            <div style="background: rgba(30, 114, 39, 0.08); border: 1px solid rgba(30, 114, 39, 0.25); border-radius: 14px; padding: 10px 14px; font-size: 13px; color: #1E7227; display: flex; align-items: center; gap: 8px;">
+              ${Icons.check(14)}
+              <span>${infoMessage}</span>
             </div>
           ` : ''}
 
@@ -117,8 +175,11 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
                     ? 'No registered account was found with this email. Please sign up below:'
                     : 'Google Sign-In was blocked by your browser. Please create your account with email below:'}
                 </p>
-                <button type="button" class="btn-black-pill" id="btn-quick-fallback" style="padding: 10px 18px; font-size: 13px; margin-bottom: 6px;">
+                <button type="button" class="btn-black-pill" id="btn-quick-fallback" style="padding: 10px 18px; font-size: 13px; margin-bottom: 6px; width: 100%;">
                   Create Account with Email
+                </button>
+                <button type="button" class="login-text-link" id="btn-guest-fallback" style="display: block; margin: 4px auto 0; font-size: 12.5px;">
+                  Continue as Guest
                 </button>
               </div>
             ` : ''}
@@ -133,12 +194,18 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
           <!-- Form: Sign Up / Log In / OTP -->
           <form id="auth-main-form" class="auth-form-inputs">
             ${mode === 'signup' ? `
-              <input type="text" class="input-field" id="auth-name-input" placeholder="Your Name" value="${formData.name || ''}" required />
-              <input type="email" class="input-field" id="auth-email-input" placeholder="Email Address (e.g. name@example.com)" value="${formData.email || ''}" required />
+              ${authService.getPendingOtp() ? `
+                <div class="otp-helper-pill" style="margin-bottom: 2px;">
+                  <span>Code ready for <strong>${escapeAuthHtml(authService.getPendingOtp().email)}</strong></span>
+                  <button type="button" class="btn-fill-code" id="btn-resume-otp">Enter Code</button>
+                </div>
+              ` : ''}
+              <input type="text" class="input-field" id="auth-name-input" placeholder="Your Name" value="${escapeAuthHtml(formData.name || '')}" required />
+              <input type="email" class="input-field" id="auth-email-input" placeholder="Email Address (e.g. name@example.com)" value="${escapeAuthHtml(formData.email || '')}" required />
               
               <!-- Password Input with Eye Visibility Toggle -->
               <div class="password-input-wrap">
-                <input type="${showPassword ? 'text' : 'password'}" class="input-field" id="auth-pass-input" placeholder="Create Strong Password (min 8 chars)" minlength="8" value="${formData.pass || ''}" required />
+                <input type="${showPassword ? 'text' : 'password'}" class="input-field" id="auth-pass-input" placeholder="Create Strong Password (min 8 chars)" minlength="8" value="${escapeAuthHtml(formData.pass || '')}" required />
                 <button type="button" class="btn-toggle-password" id="btn-toggle-password" title="${showPassword ? 'Hide password' : 'Show password'}">
                   ${showPassword ? Icons.eyeOff(18) : Icons.eye(18)}
                 </button>
@@ -161,11 +228,11 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
                 ${isLoading ? 'Sending verification code...' : 'Continue with Email'}
               </button>
             ` : mode === 'login' ? `
-              <input type="email" class="input-field" id="auth-email-input" placeholder="Email Address" value="${formData.email || ''}" required />
+              <input type="email" class="input-field" id="auth-email-input" placeholder="Email Address" value="${escapeAuthHtml(formData.email || '')}" required />
               
               <!-- Password Input with Eye Visibility Toggle -->
               <div class="password-input-wrap">
-                <input type="${showPassword ? 'text' : 'password'}" class="input-field" id="auth-pass-input" placeholder="Password" value="${formData.pass || ''}" required />
+                <input type="${showPassword ? 'text' : 'password'}" class="input-field" id="auth-pass-input" placeholder="Password" value="${escapeAuthHtml(formData.pass || '')}" required />
                 <button type="button" class="btn-toggle-password" id="btn-toggle-password" title="${showPassword ? 'Hide password' : 'Show password'}">
                   ${showPassword ? Icons.eyeOff(18) : Icons.eye(18)}
                 </button>
@@ -175,16 +242,35 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
                 ${isLoading ? 'Logging in...' : 'Log In'}
               </button>
             ` : `
-              <!-- OTP Input Step -->
-              <div style="display: flex; flex-direction: column; gap: 12px;">
-                <input type="text" class="input-field" id="auth-otp-input" placeholder="000000" maxlength="6" 
-                       style="text-align: center; font-size: 28px; font-weight: 800; letter-spacing: 8px; font-family: monospace;" required autofocus />
+              <!-- OTP Input Step (6-Box Numeric Verification Code UI) -->
+              <div class="otp-step-panel">
+                <div class="otp-pin-wrapper" id="otp-pin-wrapper">
+                  <div class="otp-digit-boxes" id="otp-digit-boxes" aria-hidden="true">
+                    ${renderOtpDigitSlots(formData.otp)}
+                  </div>
+                  <input
+                    type="tel"
+                    inputmode="numeric"
+                    pattern="[0-9]*"
+                    autocomplete="one-time-code"
+                    maxlength="6"
+                    id="auth-otp-input"
+                    class="otp-overlay-input"
+                    aria-label="6-digit verification code"
+                    value="${escapeAuthHtml(formData.otp || '')}"
+                    required
+                    autofocus
+                  />
+                </div>
+                <div class="otp-hint-note">Check your inbox or spam folder • Expires in 10 min</div>
 
-                <button type="submit" class="btn-black-pill" id="btn-auth-action" ${isLoading ? 'disabled' : ''}>
+                <button type="submit" class="btn-black-pill" id="btn-auth-action" ${isLoading || (formData.otp || '').length !== 6 ? 'disabled' : ''}>
                   ${isLoading ? 'Verifying...' : 'Verify & Create Account'}
                 </button>
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
-                  <button type="button" class="login-text-link" id="btn-otp-resend">Resend Code</button>
+                <div class="otp-footer-actions">
+                  <button type="button" class="login-text-link" id="btn-otp-resend" ${resendCooldown > 0 ? 'disabled' : ''} style="${resendCooldown > 0 ? 'opacity: 0.5;' : ''}">
+                    ${resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Code'}
+                  </button>
                   <button type="button" class="login-text-link" id="btn-otp-back">Change Email</button>
                 </div>
               </div>
@@ -198,6 +284,7 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
                 ${mode === 'signup' ? 'Already have an account? <strong>Log In</strong>' : "Don't have an account? <strong>Sign Up</strong>"}
               </button>
             ` : ''}
+          </div>
           </div>
         </div>
       </div>
@@ -310,8 +397,17 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
       saveInputValues();
       mode = 'signup';
       errorMessage = '';
+      infoMessage = '';
       showGoogleFallback = false;
       render();
+    });
+
+    // Guest Fallback Button
+    container.querySelector('#btn-guest-fallback')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      const profile = authService.signInAsGuest();
+      modalApi.close();
+      if (onAuthSuccess) onAuthSuccess(profile);
     });
 
     // Main Form Submit
@@ -365,7 +461,10 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
           // Send 2-step verification OTP to user's email via Gmail transporter
           await authService.initiateSignUpWithOtp(name, email, pass);
           isLoading = false;
+          formData.otp = '';
+          infoMessage = `6-digit verification code sent to ${email}`;
           mode = 'otp';
+          startResendCooldown();
           render();
         } catch (err) {
           isLoading = false;
@@ -373,7 +472,7 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
           render();
         }
       } else if (mode === 'otp') {
-        const otpCode = container.querySelector('#auth-otp-input')?.value.trim();
+        const otpCode = (container.querySelector('#auth-otp-input')?.value || formData.otp || '').replace(/\D/g, '').trim();
         if (!otpCode || otpCode.length !== 6) {
           errorMessage = 'Please enter a valid 6-digit verification code.';
           render();
@@ -387,6 +486,7 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
 
           const profile = await authService.verifyOtpAndCreateAccount(otpCode);
           isLoading = false;
+          formData.otp = '';
           modalApi.close();
           if (onAuthSuccess) onAuthSuccess(profile);
         } catch (err) {
@@ -439,16 +539,58 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
       }
     });
 
-    // OTP Resend
+    // Resume Pending OTP Banner Button (if sheet closed while checking email)
+    container.querySelector('#btn-resume-otp')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      const pending = authService.getPendingOtp();
+      if (!pending) return;
+      pendingEmail = pending.email;
+      pendingName = pending.name;
+      formData.otp = '';
+      errorMessage = '';
+      infoMessage = `Enter the 6-digit code sent to ${pending.email}`;
+      mode = 'otp';
+      render();
+    });
+
+    // Live 6-Box Segmented OTP Input Behavior
+    const otpInput = container.querySelector('#auth-otp-input');
+    const otpBoxes = container.querySelector('#otp-digit-boxes');
+    const submitBtn = container.querySelector('#btn-auth-action');
+    if (otpInput && mode === 'otp') {
+      const syncOtpVisuals = () => {
+        const clean = otpInput.value.replace(/\D/g, '').slice(0, 6);
+        if (otpInput.value !== clean) otpInput.value = clean;
+        formData.otp = clean;
+        if (otpBoxes) otpBoxes.innerHTML = renderOtpDigitSlots(clean);
+        if (submitBtn && !isLoading) {
+          submitBtn.disabled = clean.length !== 6;
+        }
+      };
+      otpInput.addEventListener('input', syncOtpVisuals);
+      otpInput.addEventListener('focus', () => otpBoxes?.classList.add('is-focused'));
+      otpInput.addEventListener('blur', () => otpBoxes?.classList.remove('is-focused'));
+      setTimeout(() => { try { otpInput.focus(); } catch {} }, 60);
+    }
+
+    // OTP Resend with 30s Cooldown
     container.querySelector('#btn-otp-resend')?.addEventListener('click', async () => {
-      if (!authService.pendingOtp) return;
+      const pending = authService.getPendingOtp();
+      if (!pending || resendCooldown > 0) return;
       try {
-        const { name, email, password } = authService.pendingOtp;
-        await authService.initiateSignUpWithOtp(name, email, password);
+        isLoading = true;
         errorMessage = '';
+        infoMessage = '';
         render();
-        alert(`New verification code sent to ${email}`);
+        const { name, email, password } = pending;
+        await authService.initiateSignUpWithOtp(name, email, password);
+        isLoading = false;
+        formData.otp = '';
+        infoMessage = `New verification code sent to ${email}`;
+        startResendCooldown();
+        render();
       } catch (err) {
+        isLoading = false;
         errorMessage = 'Failed to resend code: ' + err.message;
         render();
       }
@@ -456,23 +598,59 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
 
     // OTP Back / Change Email
     container.querySelector('#btn-otp-back')?.addEventListener('click', () => {
+      if (resendInterval) {
+        clearInterval(resendInterval);
+        resendInterval = null;
+      }
+      resendCooldown = 0;
+      formData.otp = '';
       mode = 'signup';
       errorMessage = '';
+      infoMessage = '';
       render();
     });
   }
 
   const modalApi = {
     open(initialMode = 'signup') {
+      clearTimeout(entryTimer);
+      clearTimeout(closeTimer);
       mode = initialMode;
       isOpen = true;
+      isEntryLoading = true;
       errorMessage = '';
       showGoogleFallback = false;
-      render();
+      render({ animateOpen: true });
+
+      const sheet = container.querySelector('#auth-modal-sheet');
+      if (sheet) {
+        void sheet.offsetWidth;
+        requestAnimationFrame(() => sheet.classList.add('open'));
+      }
+
+      entryTimer = setTimeout(() => {
+        isEntryLoading = false;
+        const card = container.querySelector('#auth-modal-card');
+        if (card) {
+          card.classList.remove('is-loading-phase');
+          card.classList.add('is-ready-phase');
+        }
+      }, 480);
     },
     close(isDismissed = false) {
+      clearTimeout(entryTimer);
+      clearTimeout(closeTimer);
       isOpen = false;
-      render();
+      isEntryLoading = false;
+      const sheet = container.querySelector('#auth-modal-sheet');
+      if (sheet) {
+        sheet.classList.remove('open');
+        closeTimer = setTimeout(() => {
+          if (!isOpen) container.classList.remove('active');
+        }, 440);
+      } else {
+        container.classList.remove('active');
+      }
       if (isDismissed && onClose) onClose();
     },
     isOpen() {

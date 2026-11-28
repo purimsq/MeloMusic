@@ -24,62 +24,71 @@ export function renderEqualizerModal(container, { audioEngine }) {
 
   function render() {
     container.innerHTML = `
-      <div class="equalizer-modal-sheet" id="equalizer-modal-sheet">
-        <div class="equalizer-card">
-          <div class="auth-modal-header">
-            <div>
-              <span style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); font-weight: 700;">Sound Studio</span>
-              <h3 class="auth-modal-title">Audio & Equalizer</h3>
+      <div class="equalizer-modal-sheet muse-bottom-sheet" id="equalizer-modal-sheet">
+        <div class="equalizer-card muse-sheet-card is-loading-phase" id="equalizer-sheet-card">
+          <div class="sheet-drag-handle"></div>
+
+          <div class="sheet-loading-wrap">
+            <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
+            <span>Loading sound studio...</span>
+          </div>
+
+          <div class="sheet-content-wrap">
+            <div class="auth-modal-header">
+              <div>
+                <span style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); font-weight: 700;">Sound Studio</span>
+                <h3 class="auth-modal-title">Audio & Equalizer</h3>
+              </div>
+              <button class="btn-circle-nav" id="btn-close-eq" title="Close">
+                ${Icons.close(18)}
+              </button>
             </div>
-            <button class="btn-circle-nav" id="btn-close-eq" title="Close">
-              ${Icons.close(18)}
+
+            <!-- Graphic EQ Presets -->
+            <div>
+              <label style="font-size: 13px; font-weight: 700; color: var(--text-primary);">Graphic EQ Presets</label>
+              <div class="equalizer-presets-grid" id="eq-presets-grid">
+                <button class="eq-preset-btn ${activePreset === 'bass' ? 'active' : ''}" data-preset="bass">Bass Boost</button>
+                <button class="eq-preset-btn ${activePreset === 'vocal' ? 'active' : ''}" data-preset="vocal">Vocal Clarity</button>
+                <button class="eq-preset-btn ${activePreset === 'flat' ? 'active' : ''}" data-preset="flat">Pure Flat</button>
+                <button class="eq-preset-btn ${activePreset === 'electronic' ? 'active' : ''}" data-preset="electronic">Electronic</button>
+                <button class="eq-preset-btn ${activePreset === 'acoustic' ? 'active' : ''}" data-preset="acoustic">Acoustic</button>
+                <button class="eq-preset-btn ${activePreset === 'rock' ? 'active' : ''}" data-preset="rock">Rock Club</button>
+              </div>
+            </div>
+
+            <!-- Real 5-Band Equalizer Sliders -->
+            <div style="background: var(--bg-surface); border-radius: 20px; border: 1px solid var(--border-subtle); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-size: 12px; font-weight: 700; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.5px;">5-Band Hardware Studio</span>
+                <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">-12dB to +12dB</span>
+              </div>
+
+              <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; text-align: center;">
+                ${bandLabels.map((b, i) => `
+                  <div style="display: flex; flex-direction: column; align-items: center; gap: 6px;">
+                    <span id="gain-label-${i}" style="font-size: 11px; font-weight: 800; color: var(--accent-black);">${currentGains[i] > 0 ? `+${currentGains[i]}` : currentGains[i]}dB</span>
+                    <input type="range" class="eq-band-slider" data-band="${i}" min="-12" max="12" step="1" value="${currentGains[i]}" 
+                           style="writing-mode: vertical-lr; direction: rtl; width: 24px; height: 90px; accent-color: var(--accent-black); cursor: pointer;" />
+                    <span style="font-size: 10px; font-weight: 700; color: var(--text-secondary); margin-top: 2px;">${b.freq}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <!-- Hi-Fi Toggle -->
+            <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-surface); border-radius: 18px; border: 1px solid var(--border-subtle);">
+              <div>
+                <div style="font-size: 13.5px; font-weight: 700; color: var(--text-primary);">Lossless 320kbps Hi-Fi Audio</div>
+                <div style="font-size: 11px; color: var(--text-secondary);">Direct studio dynamic range playback</div>
+              </div>
+              <input type="checkbox" id="toggle-hifi" checked style="width: 18px; height: 18px; accent-color: var(--accent-black); cursor: pointer;" />
+            </div>
+
+            <button class="btn-black-pill" id="btn-apply-eq" style="margin-top: 2px;">
+              Apply Equalizer
             </button>
           </div>
-
-          <!-- Graphic EQ Presets -->
-          <div>
-            <label style="font-size: 13px; font-weight: 700; color: var(--text-primary);">Graphic EQ Presets</label>
-            <div class="equalizer-presets-grid" id="eq-presets-grid">
-              <button class="eq-preset-btn ${activePreset === 'bass' ? 'active' : ''}" data-preset="bass">Bass Boost</button>
-              <button class="eq-preset-btn ${activePreset === 'vocal' ? 'active' : ''}" data-preset="vocal">Vocal Clarity</button>
-              <button class="eq-preset-btn ${activePreset === 'flat' ? 'active' : ''}" data-preset="flat">Pure Flat</button>
-              <button class="eq-preset-btn ${activePreset === 'electronic' ? 'active' : ''}" data-preset="electronic">Electronic</button>
-              <button class="eq-preset-btn ${activePreset === 'acoustic' ? 'active' : ''}" data-preset="acoustic">Acoustic</button>
-              <button class="eq-preset-btn ${activePreset === 'rock' ? 'active' : ''}" data-preset="rock">Rock Club</button>
-            </div>
-          </div>
-
-          <!-- Real 5-Band Equalizer Sliders -->
-          <div style="background: var(--bg-surface); border-radius: 20px; border: 1px solid var(--border-subtle); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="font-size: 12px; font-weight: 700; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.5px;">5-Band Hardware Studio</span>
-              <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">-12dB to +12dB</span>
-            </div>
-
-            <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; text-align: center;">
-              ${bandLabels.map((b, i) => `
-                <div style="display: flex; flex-direction: column; align-items: center; gap: 6px;">
-                  <span id="gain-label-${i}" style="font-size: 11px; font-weight: 800; color: var(--accent-black);">${currentGains[i] > 0 ? `+${currentGains[i]}` : currentGains[i]}dB</span>
-                  <input type="range" class="eq-band-slider" data-band="${i}" min="-12" max="12" step="1" value="${currentGains[i]}" 
-                         style="writing-mode: vertical-lr; direction: rtl; width: 24px; height: 90px; accent-color: var(--accent-black); cursor: pointer;" />
-                  <span style="font-size: 10px; font-weight: 700; color: var(--text-secondary); margin-top: 2px;">${b.freq}</span>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-
-          <!-- Hi-Fi Toggle -->
-          <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-surface); border-radius: 18px; border: 1px solid var(--border-subtle);">
-            <div>
-              <div style="font-size: 13.5px; font-weight: 700; color: var(--text-primary);">Lossless 320kbps Hi-Fi Audio</div>
-              <div style="font-size: 11px; color: var(--text-secondary);">Direct studio dynamic range playback</div>
-            </div>
-            <input type="checkbox" id="toggle-hifi" checked style="width: 18px; height: 18px; accent-color: var(--accent-black); cursor: pointer;" />
-          </div>
-
-          <button class="btn-black-pill" id="btn-apply-eq" style="margin-top: 2px;">
-            Apply Equalizer
-          </button>
         </div>
       </div>
     `;
@@ -145,15 +154,30 @@ export function renderEqualizerModal(container, { audioEngine }) {
   // Initial render
   render();
 
+  let revealTimer = null;
+
   return {
     open() {
+      clearTimeout(revealTimer);
       const sheet = container.querySelector('#equalizer-modal-sheet');
+      const card = container.querySelector('#equalizer-sheet-card');
+      if (card) {
+        card.classList.add('is-loading-phase');
+        card.classList.remove('is-ready-phase');
+      }
       sheet?.classList.add('open');
       if (audioEngine) {
         audioEngine.setEqualizerPreset(activePreset);
       }
+      revealTimer = setTimeout(() => {
+        if (card) {
+          card.classList.remove('is-loading-phase');
+          card.classList.add('is-ready-phase');
+        }
+      }, 450);
     },
     close() {
+      clearTimeout(revealTimer);
       const sheet = container.querySelector('#equalizer-modal-sheet');
       sheet?.classList.remove('open');
     },

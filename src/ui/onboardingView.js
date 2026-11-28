@@ -47,39 +47,43 @@ export function renderOnboardingView(container, { onSignUp, onLogIn }) {
           <path d="M 20 160 Q 200 280 360 120" stroke="rgba(0,0,0,0.05)" stroke-width="1" fill="none"/>
         </svg>
 
-        <!-- 1. Top Right Bubble (Billie Eilish) -->
+        <!-- 1. Top Right Bubble (Ed Sheeran) -->
         <div class="floating-bubble bubble-pos-1">
           <div class="bubble-float-inner">
             <div class="bubble-img-wrapper" style="clip-path: url(#flower-mask-artist);">
-              <img class="bubble-img" src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80" alt="Billie Eilish" />
+              <img class="bubble-img" src="https://i.scdn.co/image/ab6761610000e5ebd55c95ad400aed87da52daec" alt="Ed Sheeran" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80'" />
             </div>
+            <span class="bubble-caption">Ed Sheeran</span>
           </div>
         </div>
 
-        <!-- 2. Top Left Bubble (Travis Scott) -->
+        <!-- 2. Top Left Bubble (Drake) -->
         <div class="floating-bubble bubble-pos-2">
           <div class="bubble-float-inner">
             <div class="bubble-img-wrapper" style="clip-path: url(#flower-mask-artist);">
-              <img class="bubble-img" src="https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=400&q=80" alt="Travis Scott" />
+              <img class="bubble-img" src="https://i.scdn.co/image/ab6761610000e5eb4293385d324db8558179afd9" alt="Drake" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=400&q=80'" />
             </div>
+            <span class="bubble-caption">Drake</span>
           </div>
         </div>
 
-        <!-- 3. Mid Right Bubble (Kendrick / Hip-Hop) -->
+        <!-- 3. Mid Right Bubble (Travis Scott) -->
         <div class="floating-bubble bubble-pos-3">
           <div class="bubble-float-inner">
             <div class="bubble-img-wrapper" style="clip-path: url(#flower-mask-artist);">
-              <img class="bubble-img" src="https://images.unsplash.com/photo-1501196354995-cbb51c65aaea?auto=format&fit=crop&w=400&q=80" alt="Artist preview" />
+              <img class="bubble-img" src="https://i.scdn.co/image/ab6761610000e5eb19c2790744c792d05570bb71" alt="Travis Scott" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1501196354995-cbb51c65aaea?auto=format&fit=crop&w=400&q=80'" />
             </div>
+            <span class="bubble-caption">Travis Scott</span>
           </div>
         </div>
 
-        <!-- 4. Bottom Left Bubble (Lana Del Rey / Vibe) -->
+        <!-- 4. Bottom Left Bubble (Lana Del Rey) -->
         <div class="floating-bubble bubble-pos-4">
           <div class="bubble-float-inner">
             <div class="bubble-img-wrapper" style="clip-path: url(#flower-mask-artist);">
-              <img class="bubble-img" src="https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=400&q=80" alt="Lana Del Rey" />
+              <img class="bubble-img" src="https://i.scdn.co/image/ab6761610000e5ebb99cacf8acd5378206767261" alt="Lana Del Rey" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=400&q=80'" />
             </div>
+            <span class="bubble-caption">Lana Del Rey</span>
           </div>
         </div>
       </div>

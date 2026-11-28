@@ -1,21 +1,18 @@
 // View: Setting Up Personalized Music Universe Loading Screen
-import { ARTISTS } from '../data/artists.js';
 import { Storage } from '../services/storage.js';
 import { authService } from '../services/authService.js';
+import { homeFeedService } from '../services/homeFeedService.js';
 
 export function renderSetupLoadingView(container, { onComplete }) {
   const favoriteArtistIds = Storage.getFavoriteArtists();
-  // Strictly display only the artists the user personally selected (no auto-selected extras)
-  let selectedArtists = ARTISTS.filter(a => favoriteArtistIds.includes(a.id));
-  favoriteArtistIds.forEach(id => {
-    if (!selectedArtists.some(a => a.id === id)) {
-      selectedArtists.push({
-        id,
-        name: id.replace('art-', '').replace(/-/g, ' ').toUpperCase(),
-        photo: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=400&q=80'
-      });
-    }
-  });
+  if (Array.isArray(favoriteArtistIds) && favoriteArtistIds.length >= 3) {
+    Storage.setCompletedOnboarding(true);
+  }
+  // Resolve curated + worldwide searched artists so names/photos are accurate
+  const selectedArtists = homeFeedService.resolveArtistObjects(favoriteArtistIds);
+
+  // Dispatch onboarding Welcome Email immediately upon entering setup (so early close/backgrounding never drops it)
+  authService.sendWelcomeEmail(selectedArtists.map(a => a.name));
 
   container.innerHTML = `
     <div class="view view-setup-loading active" id="view-setup-loading">
@@ -49,7 +46,7 @@ export function renderSetupLoadingView(container, { onComplete }) {
       <!-- Top Brand Status Bar -->
       <div class="setup-top-bar">
         <div class="setup-brand-pill" style="display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.05); padding: 6px 14px; border-radius: 20px;">
-          <img src="/icons/logo-badge.png" alt="Melo" style="width: 18px; height: 18px; object-fit: contain;" />
+          <img src="/icons/logo-badge.png" alt="MUSE" style="width: 18px; height: 18px; object-fit: contain;" />
           <span style="font-size: 11px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; color: var(--text-secondary);">Curator AI</span>
         </div>
         <div class="setup-live-pill" style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; color: #1E7227; background: rgba(30, 114, 39, 0.08); padding: 5px 12px; border-radius: 14px;">
@@ -167,10 +164,6 @@ export function renderSetupLoadingView(container, { onComplete }) {
 
     // Save one-time onboarding completion (Spotify-style)
     Storage.setCompletedOnboarding(true);
-
-    // Send onboarding welcome email with Melo logo & curated artists
-    const artistNames = selectedArtists.map(a => a.name);
-    authService.sendWelcomeEmail(artistNames);
 
     // 1. Fade away all floating artist profiles with elegant staggered delay
     const artistEls = container.querySelectorAll('.setup-floating-artist');

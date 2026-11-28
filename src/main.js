@@ -1,8 +1,9 @@
-// Melo Master Application Controller
+// MUSE Master Application Controller
 import './style.css';
 import { Icons } from './ui/icons.js';
 import { audioEngine } from './services/audioEngine.js';
-import { SAMPLE_TRACKS, DEFAULT_FALLBACK_COVER } from './data/samples.js';
+import { DEFAULT_FALLBACK_COVER } from './data/samples.js';
+import { generateCuratedMixes } from './data/mixGenerator.js';
 import { getTrackArtworkUrl } from './services/artworkService.js';
 
 // Views
@@ -14,6 +15,12 @@ import { renderSearchView } from './ui/searchView.js';
 import { renderLibraryView } from './ui/libraryView.js';
 import { renderPlayerView } from './ui/playerView.js';
 import { renderPlaylistView } from './ui/playlistView.js';
+import { renderProfileView } from './ui/profileView.js';
+import { renderArtistView } from './ui/artistView.js';
+import { renderAlbumView } from './ui/albumView.js';
+import { renderRecentView } from './ui/recentView.js';
+import { renderManageArtistsView } from './ui/manageArtistsView.js';
+import { ARTISTS } from './data/artists.js';
 
 // Modals & Sheets
 import { renderLyricsModal } from './ui/lyricsModal.js';
@@ -23,6 +30,7 @@ import { renderQueueModal } from './ui/queueModal.js';
 import { authService } from './services/authService.js';
 import { Storage } from './services/storage.js';
 import { networkService } from './services/networkService.js';
+import { updateService } from './services/updateService.js';
 
 class App {
   constructor() {
@@ -31,16 +39,22 @@ class App {
     this.currentMainTab = 'home';
     this.isPlayerOpen = false;
     this.isPlaylistViewOpen = false;
+    this.isProfileViewOpen = false;
+    this.isArtistViewOpen = false;
+    this.isAlbumViewOpen = false;
+    this.isRecentViewOpen = false;
+    this.isManageArtistsViewOpen = false;
+    this.manageArtistsApi = null;
+    this.overlayStack = [];
 
+    this.initTestNavBar();
     this.initLayout();
     this.initComponents();
     this.initGlobalEvents();
 
-    // Spotify-style state persistence: restore last playing track, exact seek time and queue
-    const restored = audioEngine.restorePlaybackSession();
-    if (!restored) {
-      audioEngine.loadTrack(SAMPLE_TRACKS[0], false);
-    }
+    // Spotify-style state persistence: restore last playing track only when saved by user playback
+    audioEngine.restorePlaybackSession();
+    this.syncMiniPlayerVisibility(false);
 
     this.initHistory();
   }
@@ -57,28 +71,39 @@ class App {
           <div id="search-container"></div>
           <div id="library-container"></div>
           <div id="playlist-container" style="display: none;"></div>
+          <div id="artist-container" style="display: none;"></div>
+          <div id="album-container" style="display: none;"></div>
+          <div id="profile-container" style="display: none;"></div>
+          <div id="recent-container" style="display: none;"></div>
+          <div id="manage-artists-container" style="display: none;"></div>
           <div id="player-container"></div>
         </div>
 
         <!-- Global Toast Notification Banner -->
         <div id="global-toast-banner" class="global-toast-banner" style="display: none;"></div>
 
-        <!-- Mini-Player Bar (docked above navigation) -->
+        <!-- Mini-Player Bar (Spotify-style full-width dock directly above bottom nav) -->
         <div class="mini-player-bar hidden" id="mini-player-bar">
           <div class="mini-left">
             <img class="mini-thumb" id="mini-thumb" src="${DEFAULT_FALLBACK_COVER}" alt="Track artwork" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
             <div class="mini-info">
-              <span class="mini-title" id="mini-title">CALLING MY PHONE</span>
-              <span class="mini-artist" id="mini-artist">Lil Tjay feat. 6LACK</span>
+              <span class="mini-title" id="mini-title"></span>
+              <span class="mini-artist" id="mini-artist"></span>
             </div>
           </div>
           <div class="mini-actions">
-            <button class="btn-circle-nav" id="btn-mini-play-pause" title="Play/Pause" style="width: 38px; height: 38px;">
-              ${Icons.play(18)}
+            <button class="btn-mini-action btn-mini-like" id="btn-mini-like" title="Save to Liked Songs">
+              ${Icons.heart(18, false)}
             </button>
-            <button class="btn-circle-nav" id="btn-mini-next" title="Next Track" style="width: 38px; height: 38px;">
+            <button class="btn-mini-action" id="btn-mini-play-pause" title="Play/Pause">
+              ${Icons.play(20)}
+            </button>
+            <button class="btn-mini-action" id="btn-mini-next" title="Next Track">
               ${Icons.skipForward(18)}
             </button>
+          </div>
+          <div class="mini-progress-track">
+            <div class="mini-progress-fill" id="mini-progress-fill" style="width: 0%;"></div>
           </div>
         </div>
 
@@ -120,7 +145,7 @@ class App {
           </p>
           <div class="desktop-card-actions">
             <a 
-              href="https://github.com/purimsq/MeloMusic/releases/latest/download/MUSE-Setup-1.0.0.exe" 
+              href="https://github.com/purimsq/MeloMusic/releases/latest" 
               class="btn-desktop-download-exe"
               id="link-download-desktop-exe"
               target="_blank"
@@ -164,6 +189,11 @@ class App {
     this.searchContainer = document.querySelector('#search-container');
     this.libraryContainer = document.querySelector('#library-container');
     this.playlistContainer = document.querySelector('#playlist-container');
+    this.artistContainer = document.querySelector('#artist-container');
+    this.albumContainer = document.querySelector('#album-container');
+    this.profileContainer = document.querySelector('#profile-container');
+    this.recentContainer = document.querySelector('#recent-container');
+    this.manageArtistsContainer = document.querySelector('#manage-artists-container');
     this.playerContainer = document.querySelector('#player-container');
     this.lyricsContainer = document.querySelector('#lyrics-modal-container');
     this.authContainer = document.querySelector('#auth-modal-container');
@@ -178,9 +208,11 @@ class App {
     this.authModal = renderAuthModal(this.authContainer, {
       onAuthSuccess: (profile) => {
         const favs = Storage.getFavoriteArtists();
-        const alreadyOnboarded = Storage.hasCompletedOnboarding() || 
+        const hasSavedMusic = Storage.getLikedSongs().length > 0 || Storage.getPlaylists().length > 0 || Storage.getRecentHistory().length > 0;
+        const alreadyOnboarded = Storage.hasCompletedOnboarding() ||
           (favs && favs.length >= 3) ||
-          (profile?.favoriteArtists && profile.favoriteArtists.length >= 3);
+          (profile?.favoriteArtists && profile.favoriteArtists.length >= 3) ||
+          hasSavedMusic;
 
         if (alreadyOnboarded) {
           Storage.setCompletedOnboarding(true);
@@ -224,7 +256,7 @@ class App {
     this.queueModal = renderQueueModal(this.queueContainer, {
       audioEngine,
       onSelectTrack: () => {
-        this.openPlayer(false);
+        if (!this.isPlayerOpen) this.syncMiniPlayerVisibility(true);
       }
     });
 
@@ -250,23 +282,27 @@ class App {
     this.initHomeView();
 
     // 8. Search View
-    renderSearchView(this.searchContainer, {
+    this.searchViewApi = renderSearchView(this.searchContainer, {
       audioEngine,
-      onSelectTrack: (track) => {
-        this.openPlayer();
+      onSelectTrack: () => {
+        this.syncMiniPlayerVisibility(true);
+      },
+      onOpenArtist: (artist) => {
+        this.openArtist(artist);
       }
     });
 
-    // 9. Library View (Custom Playlists & Device Music)
+    // 9. Library View (Liked Music & Custom Playlists)
     renderLibraryView(this.libraryContainer, {
       audioEngine,
       onSelectTrack: (track) => {
         audioEngine.loadTrack(track, true);
-        this.openPlayer();
+        this.syncMiniPlayerVisibility(true);
       },
       onOpenPlaylist: (playlist) => {
         this.openPlaylist(playlist);
-      }
+      },
+      onOpenPlayer: () => this.syncMiniPlayerVisibility(true)
     });
 
     // 10. Full Player View
@@ -282,14 +318,28 @@ class App {
         this.openQueueModal();
       },
       onOpenEqualizer: () => {
-        history.pushState({ modal: 'equalizer' }, '');
-        this.equalizerModal.open();
+        this.closePlayer(false);
+        this.openProfile({ openEq: true });
       }
     });
 
-    // Listen to Firebase Auth state changes
+    // Listen to Firebase Auth & live cloud artist updates
     authService.subscribe((user, profile) => {
+      if (this.currentView === 'onboarding' && !this.authModal?.isOpen?.() && (user || profile?.isLoggedIn)) {
+        if (Storage.hasCompletedOnboarding()) {
+          this.initHomeView();
+          this.transitionToHome();
+        } else {
+          this.navigateTo('artist-select', false);
+        }
+        return;
+      }
       if (this.homeContainer && (this.currentView === 'home' || this.currentMainTab === 'home')) {
+        this.initHomeView();
+      }
+    });
+    window.addEventListener('melo-artists-changed', () => {
+      if (!this.isManageArtistsViewOpen && this.homeContainer && Storage.hasCompletedOnboarding() && (this.currentView === 'home' || this.currentMainTab === 'home')) {
         this.initHomeView();
       }
     });
@@ -312,18 +362,17 @@ class App {
     });
 
     // Strict Account Authentication Guard:
-    // User MUST have an authenticated account and completed onboarding to access Home.
-    // If not logged in / has no account -> ALWAYS direct to Onboarding & Sign Up!
+    // Preserve partial onboarding (e.g. logged in, picking artists) without wiping session
     const profile = Storage.getUserProfile();
     const hasAccount = profile && profile.isLoggedIn;
 
     if (hasAccount && Storage.hasCompletedOnboarding()) {
       this.initHomeView();
       this.transitionToHome();
+    } else if (hasAccount) {
+      this.navigateTo('artist-select', false);
     } else {
-      Storage.clearSession();
       this.navigateTo('onboarding', false);
-      this.authModal.open('signup');
     }
   }
 
@@ -332,33 +381,404 @@ class App {
       audioEngine,
       onSelectTrack: (track) => {
         audioEngine.loadTrack(track, true);
-        this.openPlayer();
+        this.syncMiniPlayerVisibility(true);
       },
       onOpenPlaylist: (playlist) => {
         this.openPlaylist(playlist);
       },
-      onOpenEqualizer: () => {
-        history.pushState({ modal: 'equalizer' }, '');
-        this.equalizerModal.open();
+      onOpenRecent: () => {
+        this.openRecent();
       },
-      onOpenPlayer: () => this.openPlayer(),
+      onOpenProfile: () => {
+        this.openProfile();
+      },
+      onOpenSearch: () => {
+        this.switchMainTab('search');
+      },
+      onOpenArtist: (artist) => {
+        this.openArtist(artist);
+      },
+      onOpenManageArtists: () => {
+        this.openManageArtists();
+      },
+      onOpenPlayer: () => this.syncMiniPlayerVisibility(true)
+    });
+  }
+
+  syncMiniPlayerVisibility(animate = false) {
+    if (!this.miniPlayer) return;
+    const hiddenByRoute = ['onboarding', 'artist-select', 'setup-loading'].includes(this.currentView);
+    const canShow = Boolean(audioEngine.currentTrack) &&
+      !this.isPlayerOpen &&
+      !this.isManageArtistsViewOpen &&
+      !hiddenByRoute;
+
+    if (canShow) {
+      const wasHidden = this.miniPlayer.classList.contains('hidden');
+      this.miniPlayer.classList.remove('hidden');
+      if (animate && wasHidden) {
+        this.miniPlayer.classList.remove('mini-enter-smooth');
+        void this.miniPlayer.offsetWidth;
+        this.miniPlayer.classList.add('mini-enter-smooth');
+      }
+    } else {
+      this.miniPlayer.classList.add('hidden');
+    }
+  }
+
+  _pushOverlay(name) {
+    if (!Array.isArray(this.overlayStack)) this.overlayStack = [];
+    this.overlayStack = this.overlayStack.filter(n => n !== name);
+    this.overlayStack.push(name);
+  }
+
+  _hideAllOverlayContainers() {
+    if (this.manageArtistsContainer) this.manageArtistsContainer.style.display = 'none';
+    if (this.artistContainer) this.artistContainer.style.display = 'none';
+    if (this.albumContainer) this.albumContainer.style.display = 'none';
+    if (this.profileContainer) this.profileContainer.style.display = 'none';
+    if (this.playlistContainer) this.playlistContainer.style.display = 'none';
+    if (this.recentContainer) this.recentContainer.style.display = 'none';
+    if (this.homeContainer) this.homeContainer.style.display = 'none';
+    if (this.searchContainer) this.searchContainer.style.display = 'none';
+    if (this.libraryContainer) this.libraryContainer.style.display = 'none';
+  }
+
+  _restoreUnderneathOverlayOrTab() {
+    const stack = Array.isArray(this.overlayStack) ? this.overlayStack : [];
+    const prev = stack[stack.length - 1];
+    this._hideAllOverlayContainers();
+    if (prev === 'manage-artists' && this.manageArtistsContainer?.innerHTML) {
+      this.isManageArtistsViewOpen = true;
+      this.manageArtistsContainer.style.display = 'block';
+      this.bottomNav.style.display = 'none';
+      this.miniPlayer.classList.add('hidden');
+      return;
+    }
+    if (!this.isPlayerOpen && ['home', 'search', 'library'].includes(this.currentMainTab)) {
+      this.bottomNav.style.display = 'flex';
+      this.syncMiniPlayerVisibility(false);
+    }
+    if (prev === 'artist' && this.artistContainer?.innerHTML) {
+      this.isArtistViewOpen = true;
+      this.artistContainer.style.display = 'block';
+    } else if (prev === 'album' && this.albumContainer?.innerHTML) {
+      this.isAlbumViewOpen = true;
+      this.albumContainer.style.display = 'block';
+    } else if (prev === 'profile' && this.profileContainer?.innerHTML) {
+      this.isProfileViewOpen = true;
+      this.profileContainer.style.display = 'block';
+    } else if (prev === 'playlist' && this.playlistContainer?.innerHTML) {
+      this.isPlaylistViewOpen = true;
+      this.playlistContainer.style.display = 'block';
+    } else if (prev === 'recent' && this.recentContainer?.innerHTML) {
+      this.isRecentViewOpen = true;
+      this.recentContainer.style.display = 'block';
+    } else {
+      this.overlayStack = [];
+      this.switchMainTab(this.currentMainTab, false);
+    }
+  }
+
+  openProfile({ openEq = false, pushHistory = true } = {}) {
+    if (pushHistory) {
+      history.pushState({ view: 'profile' }, '');
+    }
+
+    this.isProfileViewOpen = true;
+    this._pushOverlay('profile');
+    this.resetAllScroll();
+    this._hideAllOverlayContainers();
+
+    if (this.profileContainer) {
+      this.profileContainer.style.display = 'block';
+      this.profileContainer.scrollTop = 0;
+    }
+
+    const profileApi = renderProfileView(this.profileContainer, {
+      audioEngine,
+      onBack: () => {
+        if (history.state?.view === 'profile') {
+          history.back();
+        } else {
+          this.closeProfileView();
+        }
+      },
+      onOpenPlaylist: (playlist) => {
+        this.openPlaylist(playlist);
+      },
+      onOpenRecent: () => {
+        this.openRecent();
+      },
+      onOpenLibrary: () => {
+        this.closeProfileView(false);
+        this.switchMainTab('library');
+      },
       onOpenAuth: () => {
         history.pushState({ modal: 'auth' }, '');
         this.authModal.open('login');
       },
-      onLogout: async () => {
-        try {
-          await authService.logOut();
-        } catch (e) {
-          console.warn('Logout note:', e);
-        }
-        audioEngine.pause();
+      onOpenManageArtists: () => {
+        this.openManageArtists();
+      },
+      onArtistsUpdated: () => {
+        this.initHomeView();
+      },
+      onLogout: () => {
+        this.overlayStack = [];
+        this.closeProfileView(false);
+        audioEngine.clearPlaybackState();
         this.closePlayer();
+        this.syncMiniPlayerVisibility(false);
         this.showToast('Signed out');
         this.navigateTo('onboarding', false);
-        this.authModal.open('signup');
       }
     });
+
+    if (openEq && profileApi?.openEqualizerSection) {
+      profileApi.openEqualizerSection();
+    }
+
+    if (!this.isPlayerOpen) {
+      this.syncMiniPlayerVisibility(false);
+      this.bottomNav.style.display = 'flex';
+    }
+  }
+
+  closeProfileView(restoreTab = true) {
+    this.isProfileViewOpen = false;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'profile');
+    if (this.profileContainer) {
+      this.profileContainer.style.display = 'none';
+      this.profileContainer.innerHTML = '';
+    }
+    if (restoreTab) {
+      this._restoreUnderneathOverlayOrTab();
+    }
+  }
+
+  openManageArtists(pushHistory = true) {
+    if (pushHistory) {
+      history.pushState({ view: 'manage-artists' }, '');
+    }
+
+    this.isManageArtistsViewOpen = true;
+    this._pushOverlay('manage-artists');
+    this.resetAllScroll();
+    this._hideAllOverlayContainers();
+
+    this.bottomNav.style.display = 'none';
+    this.miniPlayer.classList.add('hidden');
+
+    if (this.manageArtistsContainer) {
+      this.manageArtistsContainer.style.display = 'block';
+      this.manageArtistsContainer.scrollTop = 0;
+    }
+
+    this.manageArtistsApi = renderManageArtistsView(this.manageArtistsContainer, {
+      audioEngine,
+      onCancel: () => {
+        if (history.state?.view === 'manage-artists') {
+          history.back();
+        } else {
+          this.closeManageArtistsView();
+        }
+      },
+      onComplete: () => {
+        // Close Manage Artists & Profile overlays, retrain Home & return straight to top of Home (PC parity)
+        this.isManageArtistsViewOpen = false;
+        this.manageArtistsApi = null;
+        if (this.manageArtistsContainer) {
+          this.manageArtistsContainer.style.display = 'none';
+          this.manageArtistsContainer.innerHTML = '';
+        }
+        this.isProfileViewOpen = false;
+        if (this.profileContainer) {
+          this.profileContainer.style.display = 'none';
+          this.profileContainer.innerHTML = '';
+        }
+        this.overlayStack = [];
+
+        this.initHomeView();
+        this.bottomNav.style.display = 'flex';
+        this.syncMiniPlayerVisibility(false);
+        this.switchMainTab('home', false);
+        history.replaceState({ root: true, view: 'home', tab: 'home' }, '');
+
+        setTimeout(() => {
+          const homeBody = document.querySelector('#view-home .home-feed-body');
+          if (homeBody) homeBody.scrollTo({ top: 0, behavior: 'smooth' });
+          const qpShelf = document.querySelector('#home-container .yt-quick-picks-shelf');
+          if (qpShelf) qpShelf.scrollTo({ left: 0, behavior: 'smooth' });
+          const artistsShelf = document.querySelector('#home-container .artists-circular-shelf');
+          if (artistsShelf) artistsShelf.scrollTo({ left: 0, behavior: 'smooth' });
+        }, 60);
+      }
+    });
+  }
+
+  closeManageArtistsView(restoreTab = true) {
+    if (this.manageArtistsApi?.isLocked?.()) return;
+    this.isManageArtistsViewOpen = false;
+    this.manageArtistsApi = null;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'manage-artists');
+    if (typeof this.manageArtistsContainer?._cleanupManageArtists === 'function') {
+      this.manageArtistsContainer._cleanupManageArtists();
+    }
+    if (this.manageArtistsContainer) {
+      this.manageArtistsContainer.style.display = 'none';
+      this.manageArtistsContainer.innerHTML = '';
+    }
+    if (restoreTab) {
+      this._restoreUnderneathOverlayOrTab();
+    }
+  }
+
+  openArtist(artist, pushHistory = true) {
+    if (!artist) return;
+    if (pushHistory) {
+      history.pushState({ view: 'artist', artistName: artist.name }, '');
+    }
+
+    this.isArtistViewOpen = true;
+    this._pushOverlay('artist');
+    this.resetAllScroll();
+    this._hideAllOverlayContainers();
+
+    if (this.artistContainer) {
+      this.artistContainer.style.display = 'block';
+      this.artistContainer.scrollTop = 0;
+    }
+
+    renderArtistView(this.artistContainer, {
+      artist,
+      audioEngine,
+      onBack: () => {
+        if (history.state?.view === 'artist') {
+          history.back();
+        } else {
+          this.closeArtistView();
+        }
+      },
+      onOpenPlayer: () => this.syncMiniPlayerVisibility(true),
+      onOpenAlbum: (album, resolvedArtist) => this.openAlbum(album, resolvedArtist),
+      onOpenArtist: (relArtist) => this.openArtist(relArtist)
+    });
+
+    if (!this.isPlayerOpen) {
+      this.syncMiniPlayerVisibility(false);
+      this.bottomNav.style.display = 'flex';
+    }
+  }
+
+  closeArtistView(restoreTab = true) {
+    this.isArtistViewOpen = false;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'artist');
+    if (this.artistContainer) {
+      this.artistContainer.style.display = 'none';
+      this.artistContainer.innerHTML = '';
+    }
+    if (restoreTab) {
+      this._restoreUnderneathOverlayOrTab();
+    }
+  }
+
+  openAlbum(album, artistName = '', pushHistory = true) {
+    if (!album) return;
+    if (pushHistory) {
+      history.pushState({ view: 'album', albumTitle: album.title }, '');
+    }
+
+    const openedFromArtist = Boolean(this.isArtistViewOpen);
+    this.isAlbumViewOpen = true;
+    this._pushOverlay('album');
+    this.resetAllScroll();
+    this._hideAllOverlayContainers();
+
+    if (this.albumContainer) {
+      this.albumContainer.style.display = 'block';
+      this.albumContainer.scrollTop = 0;
+    }
+
+    renderAlbumView(this.albumContainer, {
+      album,
+      artistName,
+      audioEngine,
+      onBack: () => {
+        if (history.state?.view === 'album') {
+          history.back();
+        } else {
+          this.closeAlbumView(openedFromArtist);
+        }
+      },
+      onOpenPlayer: () => this.syncMiniPlayerVisibility(true),
+      onOpenArtist: (targetArtist) => {
+        this.openArtist(targetArtist);
+      }
+    });
+
+    if (!this.isPlayerOpen) {
+      this.syncMiniPlayerVisibility(false);
+      this.bottomNav.style.display = 'flex';
+    }
+  }
+
+  closeAlbumView(restoreArtist = null) {
+    this.isAlbumViewOpen = false;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'album');
+    if (this.albumContainer) {
+      this.albumContainer.style.display = 'none';
+      this.albumContainer.innerHTML = '';
+    }
+    if (restoreArtist === false) {
+      return;
+    }
+    this._restoreUnderneathOverlayOrTab();
+  }
+
+  openRecent(pushHistory = true) {
+    if (pushHistory) {
+      history.pushState({ view: 'recent' }, '');
+    }
+
+    this.isRecentViewOpen = true;
+    this._pushOverlay('recent');
+    this.resetAllScroll();
+    this._hideAllOverlayContainers();
+
+    if (this.recentContainer) {
+      this.recentContainer.style.display = 'block';
+      this.recentContainer.scrollTop = 0;
+    }
+
+    renderRecentView(this.recentContainer, {
+      audioEngine,
+      onBack: () => {
+        if (history.state?.view === 'recent') {
+          history.back();
+        } else {
+          this.closeRecentView();
+        }
+      },
+      onOpenPlayer: () => this.syncMiniPlayerVisibility(true)
+    });
+
+    if (!this.isPlayerOpen) {
+      this.syncMiniPlayerVisibility(false);
+      this.bottomNav.style.display = 'flex';
+    }
+  }
+
+  closeRecentView(restoreTab = true) {
+    this.isRecentViewOpen = false;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'recent');
+    if (this.recentContainer) {
+      this.recentContainer.style.display = 'none';
+      this.recentContainer.innerHTML = '';
+    }
+    if (restoreTab) {
+      this._restoreUnderneathOverlayOrTab();
+    }
   }
 
   openPlaylist(playlist, pushHistory = true) {
@@ -367,7 +787,9 @@ class App {
     }
 
     this.isPlaylistViewOpen = true;
+    this._pushOverlay('playlist');
     this.resetAllScroll();
+    this._hideAllOverlayContainers();
 
     if (this.playlistContainer) {
       this.playlistContainer.style.display = 'block';
@@ -377,31 +799,36 @@ class App {
     renderPlaylistView(this.playlistContainer, {
       playlist,
       audioEngine,
-      onBack: () => history.back()
+      onBack: () => {
+        if (history.state?.view === 'playlist') {
+          history.back();
+        } else {
+          this.closePlaylistView();
+        }
+      },
+      onOpenPlayer: () => this.syncMiniPlayerVisibility(true),
+      onOpenArtist: (artist) => this.openArtist(artist)
     });
-
-    // Hide home tab container while mix playlist is active
-    if (this.homeContainer) this.homeContainer.style.display = 'none';
-    if (this.searchContainer) this.searchContainer.style.display = 'none';
-    if (this.libraryContainer) this.libraryContainer.style.display = 'none';
 
     // Keep mini-player and bottomNav visible so user can seamlessly control music
     if (!this.isPlayerOpen) {
-      this.miniPlayer.classList.remove('hidden');
+      this.syncMiniPlayerVisibility(false);
       this.bottomNav.style.display = 'flex';
     }
   }
 
-  closePlaylistView() {
+  closePlaylistView(restoreTab = true) {
     this.isPlaylistViewOpen = false;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'playlist');
     document.body.classList.remove('sheet-modal-open');
     document.querySelector('.device-frame')?.classList.remove('sheet-modal-open');
     if (this.playlistContainer) {
       this.playlistContainer.style.display = 'none';
       this.playlistContainer.innerHTML = '';
     }
-    // Return to active tab
-    this.switchMainTab(this.currentMainTab, false);
+    if (restoreTab) {
+      this._restoreUnderneathOverlayOrTab();
+    }
   }
 
   openQueueModal(pushHistory = true) {
@@ -446,15 +873,15 @@ class App {
     void this.bottomNav.offsetWidth;
     this.bottomNav.classList.add('nav-enter-smooth');
 
-    this.miniPlayer.classList.remove('hidden');
-    this.miniPlayer.classList.remove('mini-enter-smooth');
-    void this.miniPlayer.offsetWidth;
-    this.miniPlayer.classList.add('mini-enter-smooth');
-
     this.currentView = 'home';
     this.currentMainTab = 'home';
+    this.syncMiniPlayerVisibility(true);
     // Replace history root to home
     history.replaceState({ root: true, view: 'home', tab: 'home' }, '');
+
+    updateService.checkOnLaunch((foundState) => {
+      this.showToast(`New update available (v${foundState.version}) • Tap profile to update`);
+    });
 
     document.querySelectorAll('.nav-tab-item').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === 'home');
@@ -500,9 +927,29 @@ class App {
 
     // Mini Player Click -> Expand Full Player
     this.miniPlayer.addEventListener('click', (e) => {
-      if (e.target.closest('#btn-mini-play-pause') || e.target.closest('#btn-mini-next')) return;
+      if (e.target.closest('#btn-mini-play-pause') || e.target.closest('#btn-mini-next') || e.target.closest('#btn-mini-like')) return;
+      if (!audioEngine.currentTrack) return;
       this.openPlayer();
     });
+
+    // Mini Player Like Toggle
+    const miniLike = document.querySelector('#btn-mini-like');
+    const syncMiniLikeState = () => {
+      if (!miniLike) return;
+      const cur = audioEngine.currentTrack;
+      const liked = cur ? Storage.isSongLiked(cur.id) : false;
+      miniLike.classList.toggle('liked', liked);
+      miniLike.innerHTML = Icons.heart(18, liked);
+    };
+    miniLike?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const cur = audioEngine.currentTrack;
+      if (cur) {
+        await Storage.toggleLikeSong(cur);
+        syncMiniLikeState();
+      }
+    });
+    window.addEventListener('melo-liked-changed', syncMiniLikeState);
 
     // Mini Player Play/Pause
     const miniPlayPause = document.querySelector('#btn-mini-play-pause');
@@ -522,24 +969,109 @@ class App {
     const miniThumb = document.querySelector('#mini-thumb');
     const miniTitle = document.querySelector('#mini-title');
     const miniArtist = document.querySelector('#mini-artist');
+    const miniProgressFill = document.querySelector('#mini-progress-fill');
+
+    const parseColorRgb = (colorStr) => {
+      if (!colorStr || typeof colorStr !== 'string') return null;
+      const c = colorStr.trim();
+      if (c.startsWith('#')) {
+        let hex = c.slice(1);
+        if (hex.length === 3) hex = hex.split('').map(ch => ch + ch).join('');
+        if (hex.length === 6) {
+          const r = parseInt(hex.slice(0, 2), 16);
+          const g = parseInt(hex.slice(2, 4), 16);
+          const b = parseInt(hex.slice(4, 6), 16);
+          if (!isNaN(r) && !isNaN(g) && !isNaN(b)) return [r, g, b];
+        }
+      }
+      const m = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+      if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+      return null;
+    };
+
+    const toRgbaStr = (colorStr, alpha, fallbackRgb = [79, 142, 247]) => {
+      const [r, g, b] = parseColorRgb(colorStr) || fallbackRgb;
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    };
+
+    const applyPaletteFromMaximized = (palette) => {
+      if (!this.miniPlayer || !palette) return;
+      const c1 = palette.c1 || '#4F8EF7';
+      const c2 = palette.c2 || c1;
+      const [r1, g1, b1] = parseColorRgb(c1) || [79, 142, 247];
+
+      this.miniPlayer.style.setProperty('--mini-c1', c1);
+      this.miniPlayer.style.setProperty('--mini-c2', c2);
+      this.miniPlayer.style.setProperty('--mini-g1', toRgbaStr(c1, palette.dark ? 0.22 : 0.26, [79, 142, 247]));
+      this.miniPlayer.style.setProperty('--mini-g2', toRgbaStr(c2, palette.dark ? 0.12 : 0.14, [155, 109, 243]));
+      this.miniPlayer.style.setProperty('--mini-thumb-glow', `rgba(${r1}, ${g1}, ${b1}, 0.34)`);
+      this.miniPlayer.style.setProperty('--mini-btn-bg', `rgba(${r1}, ${g1}, ${b1}, 0.15)`);
+      this.miniPlayer.style.setProperty(
+        '--mini-btn-fg',
+        `rgb(${Math.round(r1 * 0.65 + 17 * 0.35)}, ${Math.round(g1 * 0.65 + 17 * 0.35)}, ${Math.round(b1 * 0.65 + 17 * 0.35)})`
+      );
+      this.miniPlayer.style.setProperty('--mini-track-bg', `rgba(${r1}, ${g1}, ${b1}, 0.16)`);
+      this.miniPlayer.classList.toggle('is-dark-cover', !!palette.dark);
+    };
+
+    const syncMiniAccentFromMaximized = () => {
+      if (window.__museActivePlayerPalette) {
+        applyPaletteFromMaximized(window.__museActivePlayerPalette);
+        return;
+      }
+      const maxPlayer = document.querySelector('#view-player');
+      if (maxPlayer) {
+        const cs = getComputedStyle(maxPlayer);
+        const c1 = cs.getPropertyValue('--wave-c1').trim();
+        const c2 = cs.getPropertyValue('--wave-c2').trim();
+        const dark = maxPlayer.classList.contains('is-dark-cover');
+        if (c1 || c2) applyPaletteFromMaximized({ c1, c2, dark });
+      }
+    };
+
+    window.addEventListener('melo-player-palette', (e) => {
+      applyPaletteFromMaximized(e.detail);
+    });
+    syncMiniAccentFromMaximized();
 
     audioEngine.subscribe('trackChange', (track) => {
+      if (!track) {
+        miniThumb.src = DEFAULT_FALLBACK_COVER;
+        miniTitle.textContent = '';
+        miniArtist.textContent = '';
+        if (miniProgressFill) miniProgressFill.style.width = '0%';
+        syncMiniLikeState();
+        this.syncMiniPlayerVisibility(false);
+        return;
+      }
       miniThumb.src = DEFAULT_FALLBACK_COVER;
       miniThumb.src = getTrackArtworkUrl(track);
       miniTitle.textContent = track.title;
       miniArtist.textContent = track.artist;
+      if (miniProgressFill) miniProgressFill.style.width = '0%';
+      syncMiniLikeState();
+      syncMiniAccentFromMaximized();
+      this.syncMiniPlayerVisibility(true);
+    });
+
+    audioEngine.subscribe('timeUpdate', ({ currentTime, duration, progress }) => {
+      if (!miniProgressFill) return;
+      const cur = isNaN(currentTime) ? 0 : currentTime;
+      const dur = isNaN(duration) ? (audioEngine.currentTrack?.duration || 0) : duration;
+      const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : Math.min(100, Math.max(0, (progress || 0) * 100));
+      miniProgressFill.style.width = `${pct.toFixed(2)}%`;
     });
 
     audioEngine.subscribe('playStateChange', ({ isPlaying }) => {
-      miniPlayPause.innerHTML = isPlaying ? Icons.pause(18) : Icons.play(18);
+      miniPlayPause.innerHTML = isPlaying ? Icons.pause(20) : Icons.play(20);
     });
 
-    audioEngine.subscribe('loadingChange', ({ isLoading }) => {
+    audioEngine.subscribe('loadingChange', ({ isLoading, reason }) => {
       if (isLoading) {
         miniPlayPause.innerHTML = `<div class="melo-mini-spinner"></div>`;
-        miniArtist.textContent = 'Buffering studio stream...';
+        if (reason) miniArtist.textContent = reason;
       } else {
-        miniPlayPause.innerHTML = audioEngine.isPlaying ? Icons.pause(18) : Icons.play(18);
+        miniPlayPause.innerHTML = audioEngine.isPlaying ? Icons.pause(20) : Icons.play(20);
         miniArtist.textContent = audioEngine.currentTrack?.artist || '';
       }
     });
@@ -550,62 +1082,269 @@ class App {
    * Hardware 3-button & Gesture Navigation Handler
    * Responds to native Android back button and edge-swipe gestures
    */
+  handleBackStep() {
+    // 0. Close any dynamic overlay modals/sheets in topmost priority order first
+    const dynamicOverlays = [
+      '#muse-signout-modal',
+      '#muse-save-queue-sheet',
+      '#muse-queue-item-sheet',
+      '#muse-confirm-modal-backdrop',
+      '#muse-global-pl-picker',
+      '#muse-track-action-sheet'
+    ];
+    for (const sel of dynamicOverlays) {
+      const el = document.querySelector(sel);
+      if (el) {
+        el.classList.remove('open');
+        setTimeout(() => el.remove(), 220);
+        return true;
+      }
+    }
+
+    const playlistAddSheet = document.querySelector('#playlist-add-sheet.open');
+    if (playlistAddSheet) {
+      playlistAddSheet.classList.remove('open');
+      document.body.classList.remove('sheet-modal-open');
+      document.querySelector('.device-frame')?.classList.remove('sheet-modal-open');
+      return true;
+    }
+
+    const anyOpenSheet = document.querySelector('.muse-bottom-sheet.open, .track-action-backdrop.open');
+    if (anyOpenSheet && anyOpenSheet.id !== 'auth-modal-sheet') {
+      anyOpenSheet.classList.remove('open');
+      if (anyOpenSheet.parentElement === document.body) {
+        setTimeout(() => anyOpenSheet.remove(), 220);
+      }
+      return true;
+    }
+
+    const profileSheet = document.querySelector('#home-profile-sheet.open');
+    if (profileSheet) {
+      profileSheet.classList.remove('open');
+      return true;
+    }
+
+    const createPlPopup = document.querySelector('#create-playlist-popup.open');
+    if (createPlPopup) {
+      createPlPopup.classList.remove('open');
+      return true;
+    }
+
+    // 1. If Queue Modal is open, close Played Earlier history view first, then Queue Modal
+    if (this.queueModal && this.queueModal.isOpen()) {
+      if (typeof this.queueModal.isHistoryOpen === 'function' && this.queueModal.isHistoryOpen()) {
+        this.queueModal.closeHistory();
+        return true;
+      }
+      this.queueModal.close();
+      return true;
+    }
+
+    // 2. If Lyrics Modal is open, close it
+    if (this.lyricsModal && this.lyricsModal.isOpen()) {
+      this.lyricsModal.close();
+      return true;
+    }
+
+    // 3. If Equalizer Modal is open, close it
+    if (this.equalizerModal && this.equalizerModal.isOpen()) {
+      this.equalizerModal.close();
+      return true;
+    }
+
+    // 4. If Auth Modal is open, close it
+    if (this.authModal && this.authModal.isOpen()) {
+      this.authModal.close(false);
+      return true;
+    }
+
+    // 5. If Full Player is maximized, smoothly slide it down
+    if (this.isPlayerOpen || this.playerContainer?.classList.contains('player-expanded')) {
+      this.closePlayer(false);
+      return true;
+    }
+
+    // 6. Close the topmost stacked page view (Manage Artists / Album / Artist / Profile / Recent / Playlist)
+    if (Array.isArray(this.overlayStack) && this.overlayStack.length > 0) {
+      const top = this.overlayStack[this.overlayStack.length - 1];
+      if (top === 'manage-artists') {
+        if (this.manageArtistsApi?.isLocked?.()) {
+          history.pushState({ view: 'manage-artists' }, '');
+          return true;
+        }
+        this.closeManageArtistsView();
+        return true;
+      }
+      if (top === 'profile') { this.closeProfileView(); return true; }
+      if (top === 'album') { this.closeAlbumView(); return true; }
+      if (top === 'artist') { this.closeArtistView(); return true; }
+      if (top === 'recent') { this.closeRecentView(); return true; }
+      if (top === 'playlist') { this.closePlaylistView(); return true; }
+    }
+
+    // Fallback check against booleans & DOM visibility
+    if (this.isManageArtistsViewOpen || this.manageArtistsContainer?.style.display === 'block') {
+      if (this.manageArtistsApi?.isLocked?.()) {
+        history.pushState({ view: 'manage-artists' }, '');
+        return true;
+      }
+      this.closeManageArtistsView();
+      return true;
+    }
+    if (this.isProfileViewOpen || this.profileContainer?.style.display === 'block') {
+      this.closeProfileView();
+      return true;
+    }
+    if (this.isAlbumViewOpen || this.albumContainer?.style.display === 'block') {
+      this.closeAlbumView();
+      return true;
+    }
+    if (this.isArtistViewOpen || this.artistContainer?.style.display === 'block') {
+      this.closeArtistView();
+      return true;
+    }
+    if (this.isRecentViewOpen || this.recentContainer?.style.display === 'block') {
+      this.closeRecentView();
+      return true;
+    }
+    if (this.isPlaylistViewOpen || this.playlistContainer?.style.display === 'block') {
+      this.closePlaylistView();
+      return true;
+    }
+
+    // 7. If currently on a sub-tab (Search or Library), return to Home tab
+    if (this.currentMainTab && this.currentMainTab !== 'home') {
+      this.switchMainTab('home', false);
+      return true;
+    }
+
+    // 8. If in Artist Selection during onboarding, return to Onboarding screen
+    if (this.currentView === 'artist-select') {
+      this.navigateTo('onboarding', false);
+      return true;
+    }
+
+    return false;
+  }
+
   initHistory() {
     // Set initial baseline state
     history.replaceState({ root: true, view: this.currentView }, '');
 
+    // Native Android MainActivity calls this on hardware Back / edge-swipe
+    window.__museHandleNativeBack = () => {
+      return this.handleBackStep() ? 'handled' : 'exit';
+    };
+
     window.addEventListener('popstate', () => {
-      // 1. If Queue Modal is open, close it
-      if (this.queueModal && this.queueModal.isOpen()) {
-        this.queueModal.close();
-        return;
-      }
-
-      // 2. If Lyrics Modal is open, close it
-      if (this.lyricsModal && this.lyricsModal.isOpen()) {
-        this.lyricsModal.close();
-        return;
-      }
-
-      // 3. If Equalizer Modal is open, close it
-      if (this.equalizerModal && this.equalizerModal.isOpen()) {
-        this.equalizerModal.close();
-        return;
-      }
-
-      // 4. If Auth Modal is open, close it
-      if (this.authModal && this.authModal.isOpen()) {
-        this.authModal.close(false);
-        return;
-      }
-
-      // 5. If Full Player is maximized, smoothly slide it down
-      if (this.isPlayerOpen) {
-        this.closePlayer(false);
-        return;
-      }
-
-      // 6. If Playlist Detail View is open, close it and return to Home
-      if (this.isPlaylistViewOpen) {
-        this.closePlaylistView();
-        return;
-      }
-
-      // 7. If currently on a sub-tab (Search or Library), return to Home tab
-      if (this.currentMainTab && this.currentMainTab !== 'home') {
-        this.switchMainTab('home', false);
-        return;
-      }
-
-      // 8. If in Artist Selection during onboarding, return to Onboarding screen
-      if (this.currentView === 'artist-select') {
-        this.navigateTo('onboarding', false);
-        return;
-      }
-
-      // 9. If already on Home page with nothing open:
-      // We do NOT intercept or push new state! The browser / phone naturally exits the app.
+      this.handleBackStep();
     });
+  }
+
+  /**
+   * Compact Bottom-Right Testing Navigation Bar for jumping directly to any screen/modal
+   */
+  initTestNavBar() {
+    if (document.getElementById('muse-test-nav-bar')) return;
+
+    const bar = document.createElement('div');
+    bar.id = 'muse-test-nav-bar';
+    bar.className = 'muse-test-nav-bar';
+    bar.innerHTML = `
+      <div class="muse-test-nav-items" id="muse-test-nav-items">
+        <button type="button" class="muse-test-btn" data-page="onboarding">Onboard</button>
+        <button type="button" class="muse-test-btn" data-page="auth">Auth</button>
+        <button type="button" class="muse-test-btn" data-page="artists">Artists</button>
+        <button type="button" class="muse-test-btn" data-page="setup">Setup</button>
+        <button type="button" class="muse-test-btn" data-page="home">Home</button>
+        <button type="button" class="muse-test-btn" data-page="profile">Profile</button>
+        <button type="button" class="muse-test-btn" data-page="artist">Artist</button>
+        <button type="button" class="muse-test-btn" data-page="recent">Recent</button>
+        <button type="button" class="muse-test-btn" data-page="search">Search</button>
+        <button type="button" class="muse-test-btn" data-page="library">Library</button>
+        <button type="button" class="muse-test-btn" data-page="playlist">Playlist</button>
+        <button type="button" class="muse-test-btn" data-page="player">Player</button>
+        <button type="button" class="muse-test-btn" data-page="lyrics">Lyrics</button>
+        <button type="button" class="muse-test-btn" data-page="eq">EQ</button>
+        <button type="button" class="muse-test-btn" data-page="queue">Queue</button>
+      </div>
+      <button type="button" class="muse-test-toggle" id="muse-test-toggle" title="Toggle Test Nav Bar">Hide ▼</button>
+    `;
+
+    const closeAllModalsAndPlayer = () => {
+      this.queueModal?.close();
+      this.lyricsModal?.close();
+      this.equalizerModal?.close();
+      this.authModal?.close(false);
+      if (this.isPlayerOpen) this.closePlayer(false);
+      if (this.isManageArtistsViewOpen) this.closeManageArtistsView(false);
+      if (this.isPlaylistViewOpen) this.closePlaylistView();
+      if (this.isProfileViewOpen) this.closeProfileView(false);
+      if (this.isAlbumViewOpen) this.closeAlbumView(false);
+      if (this.isArtistViewOpen) this.closeArtistView(false);
+      if (this.isRecentViewOpen) this.closeRecentView(false);
+    };
+
+    const itemsWrap = bar.querySelector('#muse-test-nav-items');
+    const toggleBtn = bar.querySelector('#muse-test-toggle');
+
+    toggleBtn?.addEventListener('click', () => {
+      bar.classList.toggle('collapsed');
+      toggleBtn.textContent = bar.classList.contains('collapsed') ? 'Pages ▲' : 'Hide ▼';
+    });
+
+    itemsWrap?.querySelectorAll('.muse-test-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const page = btn.dataset.page;
+        itemsWrap.querySelectorAll('.muse-test-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+
+        closeAllModalsAndPlayer();
+
+        if (page === 'onboarding') {
+          this.navigateTo('onboarding', false);
+        } else if (page === 'auth') {
+          this.navigateTo('onboarding', false);
+          this.authModal.open('signup');
+        } else if (page === 'artists') {
+          this.navigateTo('artist-select', false);
+        } else if (page === 'setup') {
+          this.startSetupLoading();
+        } else if (page === 'home' || page === 'search' || page === 'library') {
+          this.navigateTo(page, false);
+        } else if (page === 'profile') {
+          this.navigateTo('home', false);
+          this.openProfile({ openEq: false, pushHistory: false });
+        } else if (page === 'artist') {
+          this.navigateTo('home', false);
+          this.openArtist(ARTISTS[0], false);
+        } else if (page === 'recent') {
+          this.navigateTo('home', false);
+          this.openRecent(false);
+        } else if (page === 'playlist') {
+          this.navigateTo('home', false);
+          const mixes = generateCuratedMixes(Storage.getFavoriteArtists());
+          if (mixes && mixes[0]) this.openPlaylist(mixes[0], false);
+        } else if (page === 'player') {
+          this.navigateTo('home', false);
+          this.openPlayer(false);
+        } else if (page === 'lyrics') {
+          this.navigateTo('home', false);
+          this.openPlayer(false);
+          this.bottomNav.style.display = 'none';
+          this.lyricsModal.open();
+        } else if (page === 'eq') {
+          this.navigateTo('home', false);
+          this.openProfile({ openEq: true, pushHistory: false });
+        } else if (page === 'queue') {
+          this.navigateTo('home', false);
+          this.openPlayer(false);
+          this.openQueueModal(false);
+        }
+      });
+    });
+
+    document.body.appendChild(bar);
   }
 
   resetAllScroll() {
@@ -635,6 +1374,11 @@ class App {
       this.searchContainer,
       this.libraryContainer,
       this.playlistContainer,
+      this.artistContainer,
+      this.albumContainer,
+      this.profileContainer,
+      this.recentContainer,
+      this.manageArtistsContainer,
       this.playerContainer
     ];
     containers.forEach(c => {
@@ -687,7 +1431,7 @@ class App {
       this.miniPlayer.classList.add('hidden');
     } else if (viewName === 'home' || viewName === 'search' || viewName === 'library') {
       this.bottomNav.style.display = 'flex';
-      this.miniPlayer.classList.remove('hidden');
+      this.syncMiniPlayerVisibility(false);
       this.switchMainTab(viewName, pushHistory);
     }
   }
@@ -702,10 +1446,35 @@ class App {
     this.currentMainTab = tabName;
     this.currentView = tabName;
 
-    // If playlist view was open and user tapped a nav tab, close playlist view
+    // If playlist/profile/artist/album/recent view was open and user tapped a nav tab, close them
+    this.overlayStack = [];
     if (this.isPlaylistViewOpen) {
       this.isPlaylistViewOpen = false;
       if (this.playlistContainer) this.playlistContainer.style.display = 'none';
+    }
+    if (this.isProfileViewOpen) {
+      this.isProfileViewOpen = false;
+      if (this.profileContainer) this.profileContainer.style.display = 'none';
+    }
+    if (this.isArtistViewOpen) {
+      this.isArtistViewOpen = false;
+      if (this.artistContainer) this.artistContainer.style.display = 'none';
+    }
+    if (this.isAlbumViewOpen) {
+      this.isAlbumViewOpen = false;
+      if (this.albumContainer) this.albumContainer.style.display = 'none';
+    }
+    if (this.isManageArtistsViewOpen) {
+      this.isManageArtistsViewOpen = false;
+      this.manageArtistsApi = null;
+      if (this.manageArtistsContainer) {
+        this.manageArtistsContainer.style.display = 'none';
+        this.manageArtistsContainer.innerHTML = '';
+      }
+    }
+    if (this.isRecentViewOpen) {
+      this.isRecentViewOpen = false;
+      if (this.recentContainer) this.recentContainer.style.display = 'none';
     }
 
     document.querySelectorAll('.nav-tab-item').forEach(btn => {
@@ -718,7 +1487,10 @@ class App {
     }
     if (this.searchContainer) {
       this.searchContainer.style.display = tabName === 'search' ? 'block' : 'none';
-      if (tabName === 'search') this.searchContainer.scrollTop = 0;
+      if (tabName === 'search') {
+        this.searchContainer.scrollTop = 0;
+        this.searchViewApi?.onEnter?.();
+      }
     }
     if (this.libraryContainer) {
       this.libraryContainer.style.display = tabName === 'library' ? 'block' : 'none';
@@ -738,7 +1510,7 @@ class App {
     document.querySelector('#view-library')?.classList.toggle('active', tabName === 'library');
 
     if (!this.isPlayerOpen) {
-      this.miniPlayer.classList.remove('hidden');
+      this.syncMiniPlayerVisibility(false);
       this.bottomNav.style.display = 'flex';
     }
   }
@@ -795,16 +1567,18 @@ class App {
           this.playerContainer.style.display = 'none';
           document.querySelector('#view-player')?.classList.remove('active');
           
-          // Re-display mini player and bottom nav if on home/search/library/playlist
-          if (['home', 'search', 'library'].includes(this.currentMainTab) || this.isPlaylistViewOpen) {
-            this.miniPlayer.classList.remove('hidden');
+          // Re-display mini player and bottom nav if on home/search/library or any sub-page
+          const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen;
+          if (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay) {
+            this.syncMiniPlayerVisibility(false);
             this.bottomNav.style.display = 'flex';
           }
         }
       }, 440);
     } else {
-      if (['home', 'search', 'library'].includes(this.currentMainTab) || this.isPlaylistViewOpen) {
-        this.miniPlayer.classList.remove('hidden');
+      const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen;
+      if (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay) {
+        this.syncMiniPlayerVisibility(false);
         this.bottomNav.style.display = 'flex';
       }
     }
@@ -822,16 +1596,23 @@ class App {
   }
 }
 
-// Register Service Worker for PWA (Only in web browsers, never inside native Capacitor WebView)
+// Register Service Worker for PWA only in production web builds (unregister on localhost dev & native Capacitor)
 const isNativeApp = typeof window !== 'undefined' && (window.Capacitor?.isNativePlatform?.() || window.Capacitor !== undefined);
-if ('serviceWorker' in navigator && !isNativeApp) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').then(() => {
-      console.log('MUSE PWA Service Worker active');
-    }).catch(err => {
-      console.warn('PWA Service Worker note:', err);
+const isLocalDev = typeof window !== 'undefined' && (import.meta?.env?.DEV || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+if ('serviceWorker' in navigator) {
+  if (isNativeApp || isLocalDev) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((reg) => reg.unregister());
+    }).catch(() => {});
+  } else {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').then(() => {
+        console.log('MUSE PWA Service Worker active');
+      }).catch(err => {
+        console.warn('PWA Service Worker note:', err);
+      });
     });
-  });
+  }
 }
 
 // Global Error Boundary & Resilience Guards (Never let minor errors white-screen the app)

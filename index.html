@@ -32,7 +32,7 @@
     </style>
     <script>
       // Native Android background audio protection:
-      // Prevents YouTube and web media from pausing on minimize or screen off
+      // Keeps page visibility 'visible' for embedded YouTube IFrame without swallowing top-level lifecycle hooks
       try {
         Object.defineProperties(document, {
           hidden: { get: () => false, configurable: true },
@@ -40,9 +40,6 @@
           webkitHidden: { get: () => false, configurable: true },
           webkitVisibilityState: { get: () => 'visible', configurable: true }
         });
-        window.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true);
-        document.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true);
-        window.addEventListener('blur', (e) => e.stopImmediatePropagation(), true);
       } catch (e) {}
     </script>
   </head>
