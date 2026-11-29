@@ -277,10 +277,7 @@ class App {
       onComplete: () => this.startSetupLoading()
     });
 
-    // 7. Home View (Deep feed)
-    this.initHomeView();
-
-    // 8. Search View
+    // 7. Search View (Home View initializes only when entering Home)
     this.searchViewApi = renderSearchView(this.searchContainer, {
       audioEngine,
       onSelectTrack: () => {
@@ -1557,7 +1554,7 @@ document.addEventListener('focusout', () => {
 
 let splashDismissTimer = null;
 
-function dismissLaunchSplash(holdMs = 6200) {
+function dismissLaunchSplash(targetTotalMs = 6200) {
   const splash = document.getElementById('muse-launch-splash');
   if (!splash) return;
   clearTimeout(splashDismissTimer);
@@ -1571,21 +1568,27 @@ function dismissLaunchSplash(holdMs = 6200) {
     clearTimeout(splashDismissTimer);
     hideNow();
   }, { once: true });
+
+  const startedAt = typeof window.__museSplashStartedPerf === 'number' ? window.__museSplashStartedPerf : 0;
+  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
+  const elapsed = Math.max(0, now - startedAt);
+  const remaining = Math.max(450, targetTotalMs - elapsed);
+
   requestAnimationFrame(() => {
-    splashDismissTimer = setTimeout(hideNow, holdMs);
+    splashDismissTimer = setTimeout(hideNow, remaining);
   });
 }
 
 // Resilient Application Bootstrap: Supports both deferred module execution & DOMContentLoaded
 function bootstrapApp() {
+  dismissLaunchSplash();
   try {
     if (!window.__muse_app_initialized) {
       window.__muse_app_initialized = true;
       window.__muse_app = new App();
     }
-    dismissLaunchSplash();
   } catch (err) {
-    dismissLaunchSplash();
+    dismissLaunchSplash(800);
     console.error('Fatal initialization error:', err);
     const root = document.querySelector('#app');
     if (root && !root.innerHTML.trim()) {

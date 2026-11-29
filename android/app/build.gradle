@@ -1,8 +1,8 @@
 apply plugin: 'com.android.application'
 
 def pkgJsonFile = file("../../package.json")
-def parsedVersionName = "1.0.6"
-def parsedVersionCode = 10006
+def parsedVersionName = "1.0.7"
+def parsedVersionCode = 10007
 if (pkgJsonFile.exists()) {
     def pkgText = pkgJsonFile.getText("UTF-8")
     def m = (pkgText =~ /"version"\s*:\s*"(\d+)\.(\d+)\.(\d+)"/)

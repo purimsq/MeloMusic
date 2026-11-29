@@ -90,7 +90,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
 
   function getUpdateRowCopy(info) {
     const busy = info.status === 'checking' || info.status === 'downloading' || info.status === 'verifying';
-    const ver = escapeHtml(info.currentVersion || '1.0.6');
+    const ver = escapeHtml(info.currentVersion || '1.0.7');
     const nextVer = escapeHtml(info.version || '');
     const title =
       info.status === 'checking' ? 'Checking for updates...' :
@@ -282,7 +282,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
                     ${isRealCloudAccount ? Icons.check(11) : Icons.disc(11)}
                     ${isRealCloudAccount ? 'Cloud Backup Active' : profile.isGuest ? 'Guest Session' : 'Local Only'}
                   </span>
-                  <span class="status-pill-inline version-pill">v${escapeHtml(updateInfo.currentVersion || '1.0.6')}</span>
+                  <span class="status-pill-inline version-pill">v${escapeHtml(updateInfo.currentVersion || '1.0.7')}</span>
                 </div>
               </div>
 
