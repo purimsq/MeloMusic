@@ -2,6 +2,7 @@
 import { Icons } from './icons.js';
 import { authService } from '../services/authService.js';
 import { networkService } from '../services/networkService.js';
+import { buildSheetLoaderHtml, openSheetWithRelay } from '../utils/uiHelpers.js';
 
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
@@ -106,14 +107,10 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
     }
 
     container.innerHTML = `
-      <div class="auth-modal-sheet muse-bottom-sheet ${(isOpen && !animateOpen) ? 'open' : ''}" id="auth-modal-sheet">
-        <div class="auth-modal-card muse-sheet-card ${isEntryLoading ? 'is-loading-phase' : 'is-ready-phase'}" id="auth-modal-card">
+      <div class="auth-modal-sheet muse-bottom-sheet ${(isOpen && !animateOpen) ? 'open is-ready-phase' : ''}" id="auth-modal-sheet">
+        ${buildSheetLoaderHtml(mode === 'login' ? 'Opening sign in...' : 'Preparing account portal...')}
+        <div class="auth-modal-card muse-sheet-card is-ready-phase" id="auth-modal-card">
           <div class="sheet-drag-handle"></div>
-
-          <div class="sheet-loading-wrap">
-            <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
-            <span>${mode === 'login' ? 'Opening sign in...' : 'Preparing account portal...'}</span>
-          </div>
 
           <div class="sheet-content-wrap">
             <!-- Header -->
@@ -617,28 +614,20 @@ export function renderAuthModal(container, { onAuthSuccess, onClose } = {}) {
       clearTimeout(closeTimer);
       mode = initialMode;
       isOpen = true;
-      isEntryLoading = true;
+      isEntryLoading = false;
       errorMessage = '';
       showGoogleFallback = false;
       render({ animateOpen: true });
 
       const sheet = container.querySelector('#auth-modal-sheet');
       if (sheet) {
-        void sheet.offsetWidth;
-        requestAnimationFrame(() => sheet.classList.add('open'));
+        const cancel = openSheetWithRelay(sheet, { loadingMs: 320 });
+        entryTimer = cancel;
       }
-
-      entryTimer = setTimeout(() => {
-        isEntryLoading = false;
-        const card = container.querySelector('#auth-modal-card');
-        if (card) {
-          card.classList.remove('is-loading-phase');
-          card.classList.add('is-ready-phase');
-        }
-      }, 480);
     },
     close(isDismissed = false) {
-      clearTimeout(entryTimer);
+      if (typeof entryTimer === 'function') entryTimer();
+      else clearTimeout(entryTimer);
       clearTimeout(closeTimer);
       isOpen = false;
       isEntryLoading = false;

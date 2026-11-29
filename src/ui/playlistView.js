@@ -4,7 +4,7 @@ import { Storage } from '../services/storage.js';
 import { DEFAULT_FALLBACK_COVER, SAMPLE_TRACKS } from '../data/samples.js';
 import { homeFeedService } from '../services/homeFeedService.js';
 import { getTrackArtworkUrl } from '../services/artworkService.js';
-import { renderPlaylistCoverHtml, showConfirmModal, showTrackActionMenu, emitToast, bindSwipePlayNext } from '../utils/uiHelpers.js';
+import { renderPlaylistCoverHtml, showConfirmModal, showTrackActionMenu, emitToast, bindSwipePlayNext, buildSheetLoaderHtml, openSheetWithRelay } from '../utils/uiHelpers.js';
 
 export function renderPlaylistView(container, { playlist, audioEngine, onBack, onOpenPlayer, onOpenArtist }) {
   if (typeof container._cleanupPlaylist === 'function') {
@@ -379,15 +379,11 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
           `}
         </div>
 
-        <!-- Styled Add Songs Bottom Sheet Modal (Spinner -> Full Search Picker) -->
-        <div class="auth-modal-sheet muse-bottom-sheet ${isAddSheetOpen ? 'open' : ''}" id="playlist-add-sheet">
-          <div class="auth-modal-card muse-sheet-card playlist-add-modal-card is-loading-phase" id="playlist-add-modal-card">
+        <!-- Styled Add Songs Bottom Sheet Modal -->
+        <div class="auth-modal-sheet muse-bottom-sheet ${isAddSheetOpen ? 'open is-ready-phase' : ''}" id="playlist-add-sheet">
+          ${buildSheetLoaderHtml('Loading catalog...')}
+          <div class="auth-modal-card muse-sheet-card playlist-add-modal-card is-ready-phase" id="playlist-add-modal-card">
             <div class="sheet-drag-handle"></div>
-
-            <div class="sheet-loading-wrap">
-              <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
-              <span>Loading catalog...</span>
-            </div>
 
             <div class="sheet-content-wrap" style="min-height: 0; flex: 1;">
               <div class="auth-modal-header" style="margin-bottom: 4px;">
@@ -618,36 +614,39 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
     const sheet = container.querySelector('#playlist-add-sheet');
     const sheetCard = container.querySelector('#playlist-add-modal-card');
 
+    let cancelAddRelay = () => {};
     openAddSheet = () => {
       clearTimeout(addRevealTimer);
+      cancelAddRelay();
       isAddSheetOpen = true;
       if (sheetCard) {
-        sheetCard.classList.add('is-loading-phase');
-        sheetCard.classList.remove('is-ready-phase');
+        sheetCard.classList.remove('is-loading-phase');
+        sheetCard.classList.add('is-ready-phase');
       }
       const addResWrap = container.querySelector('#add-song-results-container');
       if (addResWrap) {
         addResWrap.innerHTML = renderAddSearchResults(currentAddResults);
         attachAddButtonEvents();
       }
-      sheet?.classList.add('open');
       document.body.classList.add('sheet-modal-open');
       document.querySelector('.device-frame')?.classList.add('sheet-modal-open');
       document.querySelector('#mini-player-bar')?.classList.add('hidden');
       const bottomNav = document.querySelector('#floating-bottom-nav');
       if (bottomNav) bottomNav.style.display = 'none';
 
-      addRevealTimer = setTimeout(() => {
-        if (sheetCard) {
-          sheetCard.classList.remove('is-loading-phase');
-          sheetCard.classList.add('is-ready-phase');
+      cancelAddRelay = openSheetWithRelay(sheet, {
+        loadingMs: 320,
+        onReady: () => {
+          addRevealTimer = setTimeout(() => {
+            container.querySelector('#add-song-search-input')?.focus();
+          }, 260);
         }
-        container.querySelector('#add-song-search-input')?.focus();
-      }, 460);
+      });
     };
 
     const closeAddSheet = () => {
       clearTimeout(addRevealTimer);
+      cancelAddRelay();
       isAddSheetOpen = false;
       sheet?.classList.remove('open');
       document.body.classList.remove('sheet-modal-open');

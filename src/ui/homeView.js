@@ -44,10 +44,18 @@ export function renderHomeView(container, {
   }
 
   function formatTime(sec) {
-    if (!sec || isNaN(sec)) return '3:20';
+    if (!sec || isNaN(sec)) return '';
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
     return `${m}:${s < 10 ? '0' : ''}${s}`;
+  }
+
+  function getDurationLabel(t) {
+    if (!t) return '';
+    if (t.durationFormatted && String(t.durationFormatted).trim()) {
+      return String(t.durationFormatted).trim();
+    }
+    return t.duration > 0 ? formatTime(t.duration) : '';
   }
 
   function renderQuickPicksShelf(tracks) {
@@ -56,13 +64,20 @@ export function renderHomeView(container, {
       <div class="yt-quick-picks-shelf">
         ${tracks.map((t, idx) => {
           const isCurrent = audioEngine?.currentTrack?.id === t.id;
+          const durText = getDurationLabel(t);
+          const cleanAlbum = (t.album && !t.album.endsWith(' - Single') && t.album.toUpperCase() !== (t.title || '').toUpperCase() && t.album.toLowerCase() !== 'single')
+            ? t.album
+            : '';
+          const metaDetail = cleanAlbum || t.views || '';
+          const subLine = [t.artist || 'Featured Artist', metaDetail].filter(Boolean).join(' • ');
           return `
             <div class="yt-qp-row ${isCurrent ? 'is-active' : ''}" data-qp-idx="${idx}">
               <img class="yt-qp-thumb" src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
               <div class="yt-qp-meta">
                 <span class="yt-qp-title">${t.title}</span>
-                <span class="yt-qp-artist">${t.artist}</span>
+                <span class="yt-qp-artist">${subLine}</span>
               </div>
+              ${durText ? `<span class="yt-qp-dur">${durText}</span>` : ''}
               <button type="button" class="btn-flat-more btn-qp-more" data-qp-idx="${idx}" title="More options">
                 ${Icons.moreVertical(15)}
               </button>
@@ -77,11 +92,13 @@ export function renderHomeView(container, {
     if (!tracks || tracks.length === 0) return '';
     return `
       <div class="flat-horizontal-shelf">
-        ${tracks.map((t, idx) => `
+        ${tracks.map((t, idx) => {
+          const durText = getDurationLabel(t);
+          return `
           <div class="flat-media-item" data-hit-idx="${idx}">
             <div class="flat-media-art square">
               <img src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
-              <span class="flat-art-duration">${formatTime(t.duration)}</span>
+              ${durText ? `<span class="flat-art-duration">${durText}</span>` : ''}
             </div>
             <div class="flat-media-caption-row">
               <div class="flat-media-text">
@@ -93,7 +110,8 @@ export function renderHomeView(container, {
               </button>
             </div>
           </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     `;
   }
@@ -111,11 +129,13 @@ export function renderHomeView(container, {
           <button type="button" class="inline-text-action" id="btn-recent-view-all">View all</button>
         </div>
         <div class="flat-horizontal-shelf">
-          ${recent.slice(0, 12).map((t, idx) => `
+          ${recent.slice(0, 12).map((t, idx) => {
+            const durText = getDurationLabel(t);
+            return `
             <div class="flat-media-item" data-recent-idx="${idx}">
               <div class="flat-media-art square">
                 <img src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
-                <span class="flat-art-duration">${formatTime(t.duration)}</span>
+                ${durText ? `<span class="flat-art-duration">${durText}</span>` : ''}
               </div>
               <div class="flat-media-caption-row">
                 <div class="flat-media-text">
@@ -127,7 +147,8 @@ export function renderHomeView(container, {
                 </button>
               </div>
             </div>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
       </section>
     `;
@@ -137,12 +158,14 @@ export function renderHomeView(container, {
     if (!videos || videos.length === 0) return '';
     return `
       <div class="flat-horizontal-shelf">
-        ${videos.map((v, idx) => `
+        ${videos.map((v, idx) => {
+          const durText = getDurationLabel(v);
+          return `
           <div class="flat-media-item wide" data-vid-idx="${idx}">
             <div class="flat-media-art wide">
               <img src="${getTrackArtworkUrl(v)}" alt="${v.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
               <span class="flat-video-tag">VIDEO</span>
-              <span class="flat-art-duration">${formatTime(v.duration)}</span>
+              ${durText ? `<span class="flat-art-duration">${durText}</span>` : ''}
             </div>
             <div class="flat-media-caption-row">
               <div class="flat-media-text">
@@ -154,7 +177,8 @@ export function renderHomeView(container, {
               </button>
             </div>
           </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     `;
   }
@@ -180,18 +204,21 @@ export function renderHomeView(container, {
           </div>
         </div>
         <div class="flat-track-list">
-          ${moodTracks.slice(0, 12).map((t, idx) => `
+          ${moodTracks.slice(0, 12).map((t, idx) => {
+            const durText = getDurationLabel(t);
+            return `
             <div class="flat-track-row" data-mood-idx="${idx}">
               <img class="flat-row-thumb" src="${getTrackArtworkUrl(t)}" alt="${t.title}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
               <div class="flat-row-info">
                 <span class="flat-row-title">${t.title}</span>
-                <span class="flat-row-sub">${t.artist} • ${formatTime(t.duration)}</span>
+                <span class="flat-row-sub">${[t.artist, durText].filter(Boolean).join(' • ')}</span>
               </div>
               <button type="button" class="btn-flat-more btn-mood-more" data-mood-idx="${idx}" title="More options">
                 ${Icons.moreVertical(15)}
               </button>
             </div>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
       </section>
     `;
@@ -336,10 +363,15 @@ export function renderHomeView(container, {
     attachEvents();
   }
 
-  function playFromPool(track, pool) {
+  function playFromPool(track, pool, explicitIndex = null) {
     if (!track) return;
     if (Array.isArray(pool) && pool.length > 0) {
-      const idx = pool.findIndex(t => t.id === track.id);
+      let idx = (typeof explicitIndex === 'number' && explicitIndex >= 0 && explicitIndex < pool.length)
+        ? explicitIndex
+        : pool.indexOf(track);
+      if (idx < 0 && track.id) {
+        idx = pool.findIndex(t => t && t.id === track.id);
+      }
       const isDev = track.source === 'device' || track.isDeviceTrack;
       audioEngine.setQueue(pool, Math.max(0, idx), true, isDev ? 'device' : 'youtube');
       if (onOpenPlayer) onOpenPlayer();
@@ -381,7 +413,7 @@ export function renderHomeView(container, {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.btn-flat-more')) return;
         const idx = parseInt(row.dataset.moodIdx, 10);
-        if (moodTracks[idx]) playFromPool(moodTracks[idx], moodTracks);
+        if (moodTracks[idx]) playFromPool(moodTracks[idx], moodTracks, idx);
       });
     });
     container.querySelectorAll('.btn-mood-more').forEach(btn => {
@@ -397,7 +429,9 @@ export function renderHomeView(container, {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.btn-flat-more')) return;
         const idx = parseInt(row.dataset.qpIdx, 10);
-        if (homeFeed.quickPicks[idx]) playFromPool(homeFeed.quickPicks[idx], homeFeed.quickPicks);
+        if (!Number.isNaN(idx) && homeFeed.quickPicks[idx]) {
+          playFromPool(homeFeed.quickPicks[idx], homeFeed.quickPicks, idx);
+        }
       });
     });
     container.querySelectorAll('.btn-qp-more').forEach(btn => {
@@ -410,13 +444,10 @@ export function renderHomeView(container, {
 
     bindSwipePlayNext(
       container,
-      '.flat-track-row[data-mood-idx], .yt-qp-row[data-qp-idx]',
+      '.flat-track-row[data-mood-idx]',
       (row) => {
         if (row.dataset.moodIdx !== undefined) {
           return moodTracks[parseInt(row.dataset.moodIdx, 10)];
-        }
-        if (row.dataset.qpIdx !== undefined) {
-          return homeFeed.quickPicks[parseInt(row.dataset.qpIdx, 10)];
         }
         return null;
       },
@@ -428,7 +459,7 @@ export function renderHomeView(container, {
       item.addEventListener('click', (e) => {
         if (e.target.closest('.btn-flat-more')) return;
         const idx = parseInt(item.dataset.hitIdx, 10);
-        if (homeFeed.topHits[idx]) playFromPool(homeFeed.topHits[idx], homeFeed.topHits);
+        if (homeFeed.topHits[idx]) playFromPool(homeFeed.topHits[idx], homeFeed.topHits, idx);
       });
     });
     container.querySelectorAll('.btn-hit-more').forEach(btn => {
@@ -440,32 +471,14 @@ export function renderHomeView(container, {
     });
 
     // Recently Played Shelf + View All
-    container.querySelector('#btn-recent-view-all')?.addEventListener('click', () => {
-      if (onOpenRecent) onOpenRecent();
-    });
-    container.querySelectorAll('.flat-media-item[data-recent-idx]').forEach(item => {
-      item.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-flat-more')) return;
-        const idx = parseInt(item.dataset.recentIdx, 10);
-        const recent = Storage.getRecentHistory();
-        if (recent[idx]) playFromPool(recent[idx], [recent[idx]]);
-      });
-    });
-    container.querySelectorAll('.btn-recent-shelf-more').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const idx = parseInt(btn.dataset.recentIdx, 10);
-        const recent = Storage.getRecentHistory();
-        if (recent[idx]) showTrackActionMenu(recent[idx], { audioEngine });
-      });
-    });
+    attachRecentSectionEvents(container.querySelector('#home-recent-section'));
 
     // Recommended Videos
     container.querySelectorAll('.flat-media-item[data-vid-idx]').forEach(item => {
       item.addEventListener('click', (e) => {
         if (e.target.closest('.btn-flat-more')) return;
         const idx = parseInt(item.dataset.vidIdx, 10);
-        if (homeFeed.recommendedVideos[idx]) playFromPool(homeFeed.recommendedVideos[idx], homeFeed.recommendedVideos);
+        if (homeFeed.recommendedVideos[idx]) playFromPool(homeFeed.recommendedVideos[idx], homeFeed.recommendedVideos, idx);
       });
     });
     container.querySelectorAll('.btn-vid-more').forEach(btn => {
@@ -550,6 +563,29 @@ export function renderHomeView(container, {
     }
   });
 
+  function attachRecentSectionEvents(sectionRoot) {
+    if (!sectionRoot) return;
+    sectionRoot.querySelector('#btn-recent-view-all')?.addEventListener('click', () => {
+      if (onOpenRecent) onOpenRecent();
+    });
+    sectionRoot.querySelectorAll('.flat-media-item[data-recent-idx]').forEach(item => {
+      item.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-flat-more')) return;
+        const idx = parseInt(item.dataset.recentIdx, 10);
+        const recent = Storage.getRecentHistory();
+        if (recent[idx]) playFromPool(recent[idx], [recent[idx]], 0);
+      });
+    });
+    sectionRoot.querySelectorAll('.btn-recent-shelf-more').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.recentIdx, 10);
+        const recent = Storage.getRecentHistory();
+        if (recent[idx]) showTrackActionMenu(recent[idx], { audioEngine });
+      });
+    });
+  }
+
   const onRecentChanged = () => {
     if (activeMood === 'All' && container.querySelector('#view-home')) {
       const existing = container.querySelector('#home-recent-section');
@@ -558,14 +594,14 @@ export function renderHomeView(container, {
       const next = temp.firstElementChild;
       if (existing && next) {
         existing.replaceWith(next);
-        attachEvents();
+        attachRecentSectionEvents(next);
       } else if (!existing && next) {
         // Insert directly above Recommended Music Videos (last section)
         const body = container.querySelector('#home-feed-body');
         const sections = body?.querySelectorAll('.home-section-flat');
         if (sections && sections.length > 0) {
           sections[sections.length - 1].insertAdjacentElement('beforebegin', next);
-          attachEvents();
+          attachRecentSectionEvents(next);
         }
       } else if (existing && !next) {
         existing.remove();

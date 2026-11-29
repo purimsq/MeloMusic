@@ -147,21 +147,26 @@ public class MainActivity extends BridgeActivity {
                 // Inject Native Music Bridge for Dynamic Island & Foreground Service
                 webView.addJavascriptInterface(new MusicBridge(this), "AndroidMusicBridge");
 
-                // Forward native system bar insets as CSS variables so Android 15/16 edge-to-edge never clips UI
+                // Forward native system bar + IME keyboard insets as CSS variables so edge-to-edge UI never resizes or clips
                 ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
                     Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+                    Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
                     float density = getResources().getDisplayMetrics().density;
                     if (density <= 0) density = 1f;
                     final int topPx = Math.round(sysBars.top / density);
                     final int bottomPx = Math.round(sysBars.bottom / density);
+                    final int imeBottomPx = Math.max(0, Math.round((ime.bottom - sysBars.bottom) / density));
                     v.post(() -> {
                         try {
                             String js = "document.documentElement.style.setProperty('--android-safe-top','" + topPx + "px');" +
-                                        "document.documentElement.style.setProperty('--android-safe-bottom','" + bottomPx + "px');";
+                                        "document.documentElement.style.setProperty('--android-safe-bottom','" + bottomPx + "px');" +
+                                        "document.documentElement.style.setProperty('--android-ime-bottom','" + imeBottomPx + "px');";
                             webView.evaluateJavascript(js, null);
                         } catch (Exception ignored) {}
                     });
-                    return windowInsets;
+                    return new WindowInsetsCompat.Builder(windowInsets)
+                        .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+                        .build();
                 });
             }
         } catch (Exception e) {

@@ -1,5 +1,6 @@
 // Equalizer & Audio Settings Modal (Web Audio API 5-Band Graphic Equalizer)
 import { Icons } from './icons.js';
+import { buildSheetLoaderHtml, openSheetWithRelay } from '../utils/uiHelpers.js';
 
 export function renderEqualizerModal(container, { audioEngine }) {
   let activePreset = 'bass';
@@ -25,13 +26,9 @@ export function renderEqualizerModal(container, { audioEngine }) {
   function render() {
     container.innerHTML = `
       <div class="equalizer-modal-sheet muse-bottom-sheet" id="equalizer-modal-sheet">
-        <div class="equalizer-card muse-sheet-card is-loading-phase" id="equalizer-sheet-card">
+        ${buildSheetLoaderHtml('Loading sound studio...')}
+        <div class="equalizer-card muse-sheet-card is-ready-phase" id="equalizer-sheet-card">
           <div class="sheet-drag-handle"></div>
-
-          <div class="sheet-loading-wrap">
-            <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
-            <span>Loading sound studio...</span>
-          </div>
 
           <div class="sheet-content-wrap">
             <div class="auth-modal-header">
@@ -154,30 +151,24 @@ export function renderEqualizerModal(container, { audioEngine }) {
   // Initial render
   render();
 
-  let revealTimer = null;
+  let cancelRelay = () => {};
 
   return {
     open() {
-      clearTimeout(revealTimer);
+      cancelRelay();
       const sheet = container.querySelector('#equalizer-modal-sheet');
       const card = container.querySelector('#equalizer-sheet-card');
       if (card) {
-        card.classList.add('is-loading-phase');
-        card.classList.remove('is-ready-phase');
+        card.classList.remove('is-loading-phase');
+        card.classList.add('is-ready-phase');
       }
-      sheet?.classList.add('open');
+      cancelRelay = openSheetWithRelay(sheet, { loadingMs: 320 });
       if (audioEngine) {
         audioEngine.setEqualizerPreset(activePreset);
       }
-      revealTimer = setTimeout(() => {
-        if (card) {
-          card.classList.remove('is-loading-phase');
-          card.classList.add('is-ready-phase');
-        }
-      }, 450);
     },
     close() {
-      clearTimeout(revealTimer);
+      cancelRelay();
       const sheet = container.querySelector('#equalizer-modal-sheet');
       sheet?.classList.remove('open');
     },

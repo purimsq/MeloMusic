@@ -739,6 +739,7 @@ class AudioEngine {
               },
               onError: async (err) => {
                 console.warn('YouTube Player error code:', err.data);
+                const errLoadSeq = this._loadSeq;
                 const failedId = this.currentTrack?.youtubeId;
                 // Before dropping to a 30s preview clip, try finding an embeddable audio/lyrics upload
                 if (this.currentTrack && navigator.onLine && !this._retriedAlternateYt) {
@@ -747,6 +748,7 @@ class AudioEngine {
                     customQuery: `${this.currentTrack.title} ${this.currentTrack.artist} audio lyrics`,
                     excludeId: failedId
                   });
+                  if (errLoadSeq !== this._loadSeq) return;
                   if (altId && this.ytPlayer && typeof this.ytPlayer.loadVideoById === 'function') {
                     this.currentTrack.youtubeId = altId;
                     try {
@@ -909,6 +911,9 @@ class AudioEngine {
         }, 550);
       }
     } else if (state === window.YT.PlayerState.ENDED) {
+      if (!this._trackStartedPlaying && Date.now() - (this._lastLoadAt || 0) < 2000) {
+        return;
+      }
       if (this._bufferShowTimer) {
         clearTimeout(this._bufferShowTimer);
         this._bufferShowTimer = null;
@@ -1847,6 +1852,9 @@ class AudioEngine {
    */
   async loadTrack(track, autoPlay = true, buildSmartQueue = true, { resumeTime = 0 } = {}) {
     if (!track) return;
+    const loadSeq = (this._loadSeq || 0) + 1;
+    this._loadSeq = loadSeq;
+    this._lastLoadAt = Date.now();
     this.userRequestedPause = false;
     if (autoPlay && typeof window !== 'undefined' && window.AndroidMusicBridge?.setPlaybackActive) {
       try { window.AndroidMusicBridge.setPlaybackActive(true); } catch {}
@@ -2100,6 +2108,7 @@ class AudioEngine {
     }
     if (!youtubeId && navigator.onLine) {
       youtubeId = await musicSearchService.resolveYouTubeVideoId(track);
+      if (loadSeq !== this._loadSeq) return;
       if (youtubeId) {
         track.youtubeId = youtubeId;
       }
@@ -2112,6 +2121,7 @@ class AudioEngine {
           this.initYouTubePlayer(),
           new Promise((r) => setTimeout(() => r(null), 3500))
         ]);
+        if (loadSeq !== this._loadSeq) return;
       }
 
       if (this.ytReady && this.ytPlayer && typeof this.ytPlayer.loadVideoById === 'function') {

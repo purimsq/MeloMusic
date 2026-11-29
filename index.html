@@ -33,74 +33,370 @@
         position: fixed;
         inset: 0;
         z-index: 99999;
-        background: #EBEBE9;
+        background: radial-gradient(circle at 50% 44%, #F8F8F6 0%, #EBEBE9 62%, #DFDFDC 100%);
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 14px;
-        transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+        overflow: hidden;
+        cursor: pointer;
+        user-select: none;
+        -webkit-user-select: none;
+        transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1), transform 0.48s cubic-bezier(0.22, 1, 0.36, 1), filter 0.48s ease;
       }
       #muse-launch-splash.is-leaving {
         opacity: 0;
-        transform: scale(1.02);
+        transform: scale(1.03);
+        filter: blur(4px);
         pointer-events: none;
       }
-      .muse-splash-badge {
-        width: 82px;
-        height: 82px;
-        border-radius: 24px;
-        background: #FFFFFF;
+      .muse-splash-world {
+        position: absolute;
+        inset: -8%;
+        pointer-events: none;
+        animation: museWorldCamera 6.0s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+      .muse-splash-clouds-bg {
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(circle at 16% 20%, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0) 32%),
+          radial-gradient(circle at 84% 24%, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0) 29%),
+          radial-gradient(circle at 22% 76%, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0) 31%),
+          radial-gradient(circle at 79% 78%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0) 34%);
+      }
+      .muse-splash-contours {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0.68;
+      }
+      /* Desktop-Style 3D Sculpted Ceramic Clouds on Splash Background */
+      .muse-splash-clouds-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+        z-index: 1;
+      }
+      .muse-splash-cloud {
+        position: absolute;
+        pointer-events: none;
+        filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.065));
+        opacity: 0.94;
+      }
+      .muse-splash-cloud-body {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 52%;
+        border-radius: 60px;
+        background: linear-gradient(180deg, #FFFFFF 0%, #F5F5F0 55%, #E3E3D8 100%);
+        box-shadow: inset 0 -3px 8px rgba(0, 0, 0, 0.04);
+      }
+      .muse-splash-cloud-puff {
+        position: absolute;
+        border-radius: 50%;
+        background: radial-gradient(circle at 38% 30%, #FFFFFF 0%, #F6F6F0 60%, #E1E1D5 100%);
+      }
+      .muse-splash-cloud .puff-left   { width: 48%; height: 84%; bottom: 12%; left: 6%; }
+      .muse-splash-cloud .puff-center { width: 58%; height: 100%; bottom: 16%; left: 28%; }
+      .muse-splash-cloud .puff-right  { width: 44%; height: 74%; bottom: 10%; right: 6%; }
+      .muse-splash-cloud.sc-1 { width: clamp(160px, 44vw, 240px); height: clamp(74px, 20vw, 112px); top: 6%; right: -28px; animation: museDriftCloudA 18s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-2 { width: clamp(185px, 50vw, 270px); height: clamp(86px, 23vw, 126px); top: 27%; left: -34px; opacity: 0.95; animation: museDriftCloudB 22s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-3 { width: clamp(165px, 44vw, 235px); height: clamp(76px, 20vw, 108px); bottom: 11%; right: -26px; animation: museDriftCloudA 20s ease-in-out infinite alternate-reverse; }
+      .muse-splash-cloud.sc-4 { width: clamp(135px, 36vw, 195px); height: clamp(64px, 17vw, 92px); top: 2%; left: 10%; opacity: 0.68; animation: museDriftCloudB 25s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-5 { width: clamp(150px, 40vw, 210px); height: clamp(70px, 18vw, 96px); bottom: 1%; left: 32%; opacity: 0.64; animation: museDriftCloudA 24s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-6 { width: clamp(155px, 42vw, 220px); height: clamp(72px, 19vw, 102px); top: 55%; right: -10px; opacity: 0.74; animation: museDriftCloudB 23s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-7 { width: clamp(170px, 46vw, 245px); height: clamp(78px, 21vw, 112px); top: 12%; left: 36%; opacity: 0.56; animation: museDriftCloudA 26s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-8 { width: clamp(160px, 44vw, 230px); height: clamp(74px, 20vw, 106px); bottom: 14%; left: -24px; opacity: 0.88; animation: museDriftCloudB 19s ease-in-out infinite alternate-reverse; }
+      .muse-splash-cloud.sc-9  { width: clamp(145px, 39vw, 205px); height: clamp(68px, 18vw, 96px); top: 20%; left: 22%; opacity: 0.78; animation: museDriftCloudA 21s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-10 { width: clamp(150px, 40vw, 210px); height: clamp(70px, 18vw, 98px); top: 28%; right: 10%; opacity: 0.72; animation: museDriftCloudB 23s ease-in-out infinite alternate; }
+      .muse-splash-cloud.sc-11 { width: clamp(155px, 42vw, 220px); height: clamp(72px, 19vw, 102px); bottom: 28%; left: 16%; opacity: 0.76; animation: museDriftCloudA 20s ease-in-out infinite alternate-reverse; }
+      .muse-splash-cloud.sc-12 { width: clamp(160px, 43vw, 225px); height: clamp(74px, 20vw, 104px); bottom: 24%; right: 14%; opacity: 0.78; animation: museDriftCloudB 22s ease-in-out infinite alternate; }
+      @keyframes museDriftCloudA {
+        0%   { transform: translate(0px, 0px) scale(1); }
+        50%  { transform: translate(18px, -12px) scale(1.04); }
+        100% { transform: translate(-14px, 10px) scale(0.97); }
+      }
+      @keyframes museDriftCloudB {
+        0%   { transform: translate(0px, 0px) scale(0.98); }
+        50%  { transform: translate(-16px, 12px) scale(1.04); }
+        100% { transform: translate(14px, -10px) scale(1); }
+      }
+
+      .muse-splash-character-stage {
+        position: relative;
+        width: 196px;
+        height: 196px;
         display: flex;
         align-items: center;
         justify-content: center;
-        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
+        will-change: transform;
+        animation: museCameraRig 6.0s cubic-bezier(0.22, 1, 0.36, 1) forwards;
       }
-      .muse-splash-badge img {
-        width: 58px;
-        height: 58px;
+      .muse-char-shadow {
+        position: absolute;
+        bottom: 10px;
+        width: 110px;
+        height: 20px;
+        border-radius: 50%;
+        background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.2) 0%, rgba(0, 0, 0, 0) 72%);
+        animation: museShadowTrack 6.0s ease-in-out forwards;
+      }
+      .muse-char-rig {
+        position: relative;
+        width: 162px;
+        height: 162px;
+        transform-origin: center 72%;
+        animation: museBodyChoreography 6.0s ease-in-out forwards;
+      }
+      .muse-char-body-wrap {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        animation: museCharFadeOut 0.55s ease 5.06s forwards;
+      }
+      .muse-char-body-img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
         object-fit: contain;
-        display: block;
+        filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.16));
+      }
+      .muse-char-face-svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+      }
+      .muse-real-logo {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        opacity: 0;
+        filter: drop-shadow(0 18px 30px rgba(0, 0, 0, 0.16));
+        animation: museRealLogoReveal 0.6s cubic-bezier(0.22, 1, 0.36, 1) 5.04s forwards;
+      }
+      .muse-face-giggle-eyes {
+        opacity: 0;
+        animation: museGiggleEyes 6.0s linear forwards;
+      }
+      .muse-face-open-eyes {
+        opacity: 0;
+        animation: museOpenEyes 6.0s linear forwards;
+      }
+      .muse-face-pupils {
+        animation: museLookAround 6.0s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+      }
+      .muse-face-eyelids {
+        transform-origin: center 80px;
+        animation: museBlink 6.0s ease-in-out forwards;
+      }
+      .muse-mouth-laugh {
+        opacity: 0;
+        transform-origin: 83px 104px;
+        animation: museMouthLaugh 6.0s linear forwards;
+      }
+      .muse-mouth-ooh {
+        opacity: 0;
+        transform-origin: 83px 104px;
+        animation: museMouthOoh 6.0s linear forwards;
+      }
+      .muse-mouth-smile {
+        opacity: 0;
+        transform-origin: 83px 102px;
+        animation: museMouthSmile 6.0s ease-out forwards;
+      }
+      .muse-char-cheeks {
+        opacity: 0;
+        animation: museCheeks 6.0s ease forwards;
+      }
+      .muse-note {
+        position: absolute;
+        font-size: 19px;
+        font-weight: 800;
+        color: #111111;
+        opacity: 0;
+        pointer-events: none;
+      }
+      .muse-note.n1 {
+        top: 6px;
+        right: 12px;
+        animation: museNoteFloat1 1.25s ease-out 0.55s forwards;
+      }
+      .muse-note.n2 {
+        top: 18px;
+        left: 10px;
+        color: #1E7227;
+        animation: museNoteFloat2 1.25s ease-out 0.9s forwards;
+      }
+      .muse-splash-title-lockup {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 7px;
+        margin-top: 6px;
+        opacity: 0;
+        transform: translateY(18px) scale(0.95);
+        animation: museBrandPop 0.65s cubic-bezier(0.22, 1, 0.36, 1) 5.15s forwards;
       }
       .muse-splash-wordmark {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 2px;
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
-        font-size: 28px;
-        font-weight: 800;
-        letter-spacing: -0.04em;
+        font-size: 40px;
+        font-weight: 900;
+        letter-spacing: 0.14em;
+        text-indent: 0.14em;
         color: #111111;
         line-height: 1;
       }
-      .muse-splash-wordmark span {
-        color: #1E7227;
+      .muse-splash-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #1E7227;
+        display: inline-block;
+        margin-left: 2px;
       }
       .muse-splash-sub {
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        font-size: 11px;
+        font-size: 10.5px;
         font-weight: 700;
-        letter-spacing: 0.14em;
+        letter-spacing: 0.2em;
         text-transform: uppercase;
-        color: #74747A;
+        color: #6B6B71;
       }
-      .muse-splash-loader {
-        width: 34px;
-        height: 3px;
-        border-radius: 999px;
-        background: rgba(0, 0, 0, 0.09);
-        overflow: hidden;
-        margin-top: 6px;
+
+      /* Keyframes (6.0s): 0-0.57s Hop In -> 0.57-1.6s Giggle -> 1.6-2.55s Hop & Look Left -> 2.55-3.55s Hop & Look Right -> 3.55-5.05s Spot & Warm Smile -> 5.05-6.0s Zoom Out & MUSE */
+      @keyframes museWorldCamera {
+        0%   { transform: scale(1.16); opacity: 0.6; }
+        13%  { transform: scale(1.12); opacity: 1; }
+        84%  { transform: scale(1.1); opacity: 1; }
+        100% { transform: scale(1.0); opacity: 1; }
       }
-      .muse-splash-loader::after {
-        content: '';
-        display: block;
-        width: 45%;
-        height: 100%;
-        border-radius: 999px;
-        background: #111111;
-        animation: museSplashSlide 1.05s ease-in-out infinite;
+      @keyframes museCameraRig {
+        0%   { transform: translateY(-48px) scale(0.45); opacity: 0; }
+        8%   { transform: translateY(6px) scale(1.26); opacity: 1; }
+        11%  { transform: translateY(0) scale(1.22); }
+        84%  { transform: translateY(0) scale(1.22); }
+        95%  { transform: translateY(-10px) scale(0.88); }
+        100% { transform: translateY(-8px) scale(0.9); }
       }
-      @keyframes museSplashSlide {
-        0% { transform: translateX(-100%); }
-        100% { transform: translateX(240%); }
+      @keyframes museBodyChoreography {
+        0%   { transform: translate(-26px, -18px) scale(0.92, 1.08) rotate(-8deg); }
+        6%   { transform: translate(-6px, 4px) scale(1.14, 0.86) rotate(3deg); }
+        9.5% { transform: translate(0, 0) scale(0.96, 1.05) rotate(0deg); }
+        /* Laughing / Giggling bounce */
+        13.5% { transform: translate(0, -10px) scale(1.05, 0.94) rotate(-4deg); }
+        18%   { transform: translate(0, 2px) scale(0.95, 1.05) rotate(4deg); }
+        22.5% { transform: translate(0, -9px) scale(1.05, 0.95) rotate(-3deg); }
+        26.5% { transform: translate(0, 0) scale(1, 1) rotate(0deg); }
+        /* Hop left & hold calmly looking left */
+        30%   { transform: translate(-18px, -18px) scale(0.94, 1.06) rotate(-6deg); }
+        33.5% { transform: translate(-32px, 3px) scale(1.09, 0.91) rotate(-9deg); }
+        36%, 42% { transform: translate(-32px, 0) scale(1, 1) rotate(-8deg); }
+        /* Hop across right & hold calmly looking right */
+        45.5% { transform: translate(0, -22px) scale(0.93, 1.08) rotate(2deg); }
+        49.5% { transform: translate(32px, 3px) scale(1.09, 0.91) rotate(9deg); }
+        52%, 58.5% { transform: translate(32px, 0) scale(1, 1) rotate(8deg); }
+        /* Hop back center, look right at us & hold a warm expressive smile */
+        62%   { transform: translate(12px, -18px) scale(0.94, 1.07) rotate(-2deg); }
+        65.5% { transform: translate(0, 3px) scale(1.08, 0.92) rotate(0deg); }
+        68.5% { transform: translate(0, -6px) scale(0.98, 1.03) rotate(1.5deg); }
+        73%   { transform: translate(0, 0) scale(1.01, 0.99) rotate(-2.5deg); }
+        78%   { transform: translate(0, -2px) scale(1.02, 0.98) rotate(2deg); }
+        82%, 100% { transform: translate(0, 0) scale(1, 1) rotate(0deg); }
+      }
+      @keyframes museShadowTrack {
+        0%   { transform: translateX(-26px) scale(0.4); opacity: 0; }
+        9.5% { transform: translateX(0) scale(1.12); opacity: 0.85; }
+        15.5% { transform: translateX(0) scale(0.92); opacity: 0.65; }
+        21%  { transform: translateX(0) scale(1.1); opacity: 0.82; }
+        33.5%, 42% { transform: translateX(-32px) scale(1.06); opacity: 0.78; }
+        45.5% { transform: translateX(0) scale(0.78); opacity: 0.48; }
+        49.5%, 58.5% { transform: translateX(32px) scale(1.06); opacity: 0.78; }
+        65.5%, 83% { transform: translateX(0) scale(1.1); opacity: 0.84; }
+        100% { transform: translateX(0) scale(0.86); opacity: 0.62; }
+      }
+      @keyframes museGiggleEyes {
+        0%, 8.5% { opacity: 0; }
+        10.5%, 26.5% { opacity: 1; }
+        28%, 100% { opacity: 0; }
+      }
+      @keyframes museOpenEyes {
+        0%, 26.5% { opacity: 0; }
+        28%, 85% { opacity: 1; }
+        89%, 100% { opacity: 0; }
+      }
+      @keyframes museLookAround {
+        0%, 27.5% { transform: translate(0, 0); }
+        32.5%, 42.5% { transform: translate(-7.5px, -1px); }
+        47%, 59% { transform: translate(7.5px, -1px); }
+        63.5%, 100% { transform: translate(0, 0); }
+      }
+      @keyframes museBlink {
+        0%, 62% { transform: scaleY(1); }
+        64%     { transform: scaleY(0.1); }
+        66.5%, 100% { transform: scaleY(1); }
+      }
+      @keyframes museMouthLaugh {
+        0%, 8.5% { opacity: 0; transform: scale(0.7); }
+        11%      { opacity: 1; transform: scale(1.08); }
+        15.5%    { opacity: 1; transform: scale(0.92); }
+        20%      { opacity: 1; transform: scale(1.1); }
+        24%      { opacity: 1; transform: scale(0.94); }
+        27.5%, 100% { opacity: 0; transform: scale(0.7); }
+      }
+      @keyframes museMouthOoh {
+        0%, 27.5% { opacity: 0; }
+        29.5%, 60% { opacity: 1; }
+        62%, 100% { opacity: 0; }
+      }
+      @keyframes museMouthSmile {
+        0%, 60.5% { opacity: 0; transform: scale(0.75); }
+        64%, 85%  { opacity: 1; transform: scale(1); }
+        89%, 100% { opacity: 0; transform: scale(0.85); }
+      }
+      @keyframes museCheeks {
+        0%, 8.5% { opacity: 0; }
+        11%, 25.5% { opacity: 0.72; }
+        29%, 60% { opacity: 0.25; }
+        63%, 85% { opacity: 0.82; }
+        89%, 100% { opacity: 0; }
+      }
+      @keyframes museNoteFloat1 {
+        0% { opacity: 0; transform: translate(0, 8px) scale(0.5) rotate(-12deg); }
+        35% { opacity: 1; transform: translate(8px, -6px) scale(1.12) rotate(8deg); }
+        100% { opacity: 0; transform: translate(16px, -28px) scale(0.85) rotate(18deg); }
+      }
+      @keyframes museNoteFloat2 {
+        0% { opacity: 0; transform: translate(0, 8px) scale(0.5) rotate(10deg); }
+        35% { opacity: 1; transform: translate(-8px, -8px) scale(1.12) rotate(-8deg); }
+        100% { opacity: 0; transform: translate(-18px, -28px) scale(0.85) rotate(-18deg); }
+      }
+      @keyframes museCharFadeOut {
+        0% { opacity: 1; }
+        100% { opacity: 0; }
+      }
+      @keyframes museRealLogoReveal {
+        0% { opacity: 0; transform: scale(0.94); }
+        100% { opacity: 1; transform: scale(1); }
+      }
+      @keyframes museBrandPop {
+        0% { opacity: 0; transform: translateY(18px) scale(0.94); }
+        100% { opacity: 1; transform: translateY(0) scale(1); }
       }
     </style>
     <script>
@@ -136,14 +432,153 @@
     <!-- Background YouTube Audio Player Container with In-Viewport Layout to Prevent Offscreen Throttling -->
     <div id="melo-yt-container" style="position: fixed; width: 280px; height: 200px; left: 0; top: 0; pointer-events: none; opacity: 0.01; z-index: 0;"></div>
 
-    <!-- Branded Ceramic Launch Splash (Smoothly fades out once App mounts) -->
+    <!-- Living MUSE Logo Character Splash -->
     <div id="muse-launch-splash" aria-hidden="true">
-      <div class="muse-splash-badge">
-        <img src="/icons/logo-badge.png" alt="MUSE" />
+      <div class="muse-splash-world">
+        <div class="muse-splash-clouds-bg"></div>
+        <!-- Desktop-Style Ambient 3D Sculpted Ceramic Clouds -->
+        <div class="muse-splash-clouds-layer">
+          <div class="muse-splash-cloud sc-1">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-2">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-3">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-4">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-5">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-6">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-7">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-8">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-9">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-10">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-11">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+          <div class="muse-splash-cloud sc-12">
+            <div class="muse-splash-cloud-body"></div>
+            <div class="muse-splash-cloud-puff puff-left"></div>
+            <div class="muse-splash-cloud-puff puff-center"></div>
+            <div class="muse-splash-cloud-puff puff-right"></div>
+          </div>
+        </div>
+        <svg class="muse-splash-contours" viewBox="0 0 400 800" preserveAspectRatio="xMidYMid slice" fill="none">
+          <circle cx="200" cy="390" r="145" stroke="rgba(0,0,0,0.045)" stroke-width="1" stroke-dasharray="4 6" />
+          <circle cx="200" cy="390" r="220" stroke="rgba(30,114,39,0.05)" stroke-width="1" />
+          <path d="M -30 510 Q 130 430 250 490 T 440 440" stroke="rgba(0,0,0,0.045)" stroke-width="1.2" fill="none" />
+          <path d="M -20 250 Q 170 310 330 220 T 430 270" stroke="rgba(0,0,0,0.04)" stroke-width="1.1" fill="none" />
+        </svg>
       </div>
-      <div class="muse-splash-wordmark">muse<span>.</span></div>
-      <div class="muse-splash-sub">Pure Audio Architecture</div>
-      <div class="muse-splash-loader"></div>
+
+      <div class="muse-splash-character-stage">
+        <div class="muse-char-shadow"></div>
+
+        <div class="muse-char-rig">
+          <span class="muse-note n1">♪</span>
+          <span class="muse-note n2">♫</span>
+
+          <!-- Exact MUSE 3D Glossy Obsidian Logo Body + Expressive Animated Face -->
+          <div class="muse-char-body-wrap">
+            <img class="muse-char-body-img" src="/icons/logo-character-body.png" alt="" />
+            <svg class="muse-char-face-svg" viewBox="0 0 162 162" xmlns="http://www.w3.org/2000/svg">
+              <!-- Rosy cheeks -->
+              <g class="muse-char-cheeks">
+                <ellipse cx="54" cy="95" rx="8.5" ry="4.8" fill="#FF7B89" opacity="0.6" />
+                <ellipse cx="112" cy="95" rx="8.5" ry="4.8" fill="#FF7B89" opacity="0.6" />
+              </g>
+
+              <!-- Laughing Crescent Eyes (^ ^) -->
+              <g class="muse-face-giggle-eyes" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round" fill="none">
+                <path d="M 56 81 Q 63 72 70 81" />
+                <path d="M 96 81 Q 103 72 110 81" />
+              </g>
+
+              <!-- Expressive Eyes (Looking Left -> Right -> Center + Blink) -->
+              <g class="muse-face-open-eyes">
+                <g class="muse-face-eyelids">
+                  <circle cx="63" cy="79" r="10.2" fill="#FFFFFF" />
+                  <circle cx="103" cy="79" r="10.2" fill="#FFFFFF" />
+                  <g class="muse-face-pupils">
+                    <circle cx="63" cy="79" r="5.4" fill="#0E0E12" />
+                    <circle cx="61" cy="76.5" r="2.2" fill="#FFFFFF" />
+                    <circle cx="103" cy="79" r="5.4" fill="#0E0E12" />
+                    <circle cx="101" cy="76.5" r="2.2" fill="#FFFFFF" />
+                  </g>
+                </g>
+              </g>
+
+              <!-- Mouth 1: Open Laugh -->
+              <g class="muse-mouth-laugh">
+                <path d="M 69 97 Q 83 99 97 97 Q 95 115 83 115 Q 71 115 69 97 Z" fill="#FFFFFF" />
+                <path d="M 75 109 Q 83 104 91 109 Q 87 114 83 114 Q 79 114 75 109 Z" fill="#FF6B7E" />
+              </g>
+
+              <!-- Mouth 2: Curious Ooh -->
+              <ellipse class="muse-mouth-ooh" cx="83" cy="103" rx="4.8" ry="5.8" fill="#FFFFFF" />
+
+              <!-- Mouth 3: Warm Smile looking at user -->
+              <path class="muse-mouth-smile" d="M 69 99 Q 83 113 97 99" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round" fill="none" />
+            </svg>
+          </div>
+
+          <!-- Real MUSE Emblem illuminates cleanly in the exact same position -->
+          <img class="muse-real-logo" src="/icons/logo-badge.png" alt="MUSE Logo" />
+        </div>
+      </div>
+
+      <div class="muse-splash-title-lockup">
+        <div class="muse-splash-wordmark">MUSE<span class="muse-splash-dot"></span></div>
+        <div class="muse-splash-sub">Elevate Every Moment With Sound</div>
+      </div>
     </div>
 
     <!-- App Root -->

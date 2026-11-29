@@ -111,7 +111,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
     const isUpdateBusy = updateInfo.status === 'checking' || updateInfo.status === 'downloading' || updateInfo.status === 'verifying';
     const updateTitle =
       updateInfo.status === 'checking' ? 'Checking for updates...' :
-      updateInfo.status === 'up-to-date' ? `You're up to date (v${escapeHtml(updateInfo.currentVersion || '1.0.4')})` :
+      updateInfo.status === 'up-to-date' ? `You're up to date (v${escapeHtml(updateInfo.currentVersion || '1.0.5')})` :
       updateInfo.status === 'downloading' ? `Downloading update ${escapeHtml(updateInfo.progress)}%` :
       updateInfo.status === 'verifying' ? 'Verifying APK package...' :
       updateInfo.status === 'ready' ? `Tap to Install (v${escapeHtml(updateInfo.version)})` :
@@ -125,7 +125,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
       updateInfo.status === 'ready' ? 'Downloaded & verified · ready to install' :
       updateInfo.status === 'permission-required' ? 'Enable "Install unknown apps" then tap here' :
       updateInfo.hasUpdate ? `Tap to download & install MUSE v${escapeHtml(updateInfo.version)}` :
-      `Installed v${escapeHtml(updateInfo.currentVersion || '1.0.4')} · GitHub Releases`;
+      `Installed v${escapeHtml(updateInfo.currentVersion || '1.0.5')} · GitHub Releases`;
 
     container.innerHTML = `
       <div class="view view-profile active" id="view-profile">
@@ -161,7 +161,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
                     ${isRealCloudAccount ? Icons.check(11) : Icons.disc(11)}
                     ${isRealCloudAccount ? 'Cloud Backup Active' : profile.isGuest ? 'Guest Session' : 'Local Only'}
                   </span>
-                  <span class="status-pill-inline version-pill">v${escapeHtml(updateInfo.currentVersion || '1.0.4')}</span>
+                  <span class="status-pill-inline version-pill">v${escapeHtml(updateInfo.currentVersion || '1.0.5')}</span>
                 </div>
               </div>
 
@@ -471,7 +471,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
           emitToast(`MUSE is up to date (v${st.currentVersion})`);
         }
       }).catch(() => {
-        emitToast(`MUSE is up to date (v${updateInfo.currentVersion || '1.0.4'})`);
+        emitToast(`MUSE is up to date (v${updateInfo.currentVersion || '1.0.5'})`);
       });
     });
 

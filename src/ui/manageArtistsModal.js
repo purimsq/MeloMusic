@@ -3,7 +3,7 @@ import { Icons } from './icons.js';
 import { ARTISTS } from '../data/artists.js';
 import { Storage } from '../services/storage.js';
 import { musicSearchService } from '../services/musicSearchService.js';
-import { emitToast } from '../utils/uiHelpers.js';
+import { buildSheetLoaderHtml, emitToast, openSheetWithRelay } from '../utils/uiHelpers.js';
 
 export function showManageArtistsModal({ onSave } = {}) {
   const MIN_ARTISTS = 3;
@@ -37,13 +37,9 @@ export function showManageArtistsModal({ onSave } = {}) {
   }
 
   sheet.innerHTML = `
-    <div class="auth-modal-card muse-sheet-card is-loading-phase" id="manage-artists-card" style="max-height: 84dvh;">
+    ${buildSheetLoaderHtml('Loading your artists...')}
+    <div class="auth-modal-card muse-sheet-card manage-artists-card is-ready-phase" id="manage-artists-card">
       <div class="sheet-drag-handle"></div>
-
-      <div class="sheet-loading-wrap">
-        <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
-        <span>Loading your artists...</span>
-      </div>
 
       <div class="sheet-content-wrap">
         <div class="auth-modal-header">
@@ -77,11 +73,11 @@ export function showManageArtistsModal({ onSave } = {}) {
     </div>
   `;
 
-  let revealTimer = null;
+  let cancelRelay = () => {};
   const close = () => {
-    clearTimeout(revealTimer);
+    cancelRelay();
     sheet.classList.remove('open');
-    setTimeout(() => sheet.remove(), 460);
+    setTimeout(() => sheet.remove(), 360);
   };
 
   const grid = sheet.querySelector('#manage-artist-grid');
@@ -163,15 +159,6 @@ export function showManageArtistsModal({ onSave } = {}) {
   });
 
   document.body.appendChild(sheet);
-  void sheet.offsetWidth;
-  requestAnimationFrame(() => sheet.classList.add('open'));
-
-  revealTimer = setTimeout(() => {
-    const card = sheet.querySelector('#manage-artists-card');
-    if (card) {
-      card.classList.remove('is-loading-phase');
-      card.classList.add('is-ready-phase');
-    }
-  }, 460);
+  cancelRelay = openSheetWithRelay(sheet, { loadingMs: 320 });
 }
 

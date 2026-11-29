@@ -17,6 +17,40 @@ export const Icons = {
   search: (size = 20) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>`,
   home: (size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>`,
   library: (size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14"></path><path d="M12 6v14"></path><path d="M8 8v12"></path><path d="M4 4v16"></path></svg>`,
+  navHome: (size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <g class="nav-svg-outline" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.2 10.2c0-.72.34-1.4.92-1.83l6.6-4.95a2.14 2.14 0 0 1 2.56 0l6.6 4.95c.58.43.92 1.11.92 1.83V18.8a2.2 2.2 0 0 1-2.2 2.2h-4a.9.9 0 0 1-.9-.9v-4.4a1.7 1.7 0 1 0-3.4 0v4.4a.9.9 0 0 1-.9.9h-4a2.2 2.2 0 0 1-2.2-2.2Z"></path>
+    </g>
+    <g class="nav-svg-solid" fill="currentColor">
+      <path d="M13.28 3.42a2.14 2.14 0 0 0-2.56 0l-6.6 4.95A2.29 2.29 0 0 0 3.2 10.2V18.8A2.2 2.2 0 0 0 5.4 21h4a.9.9 0 0 0 .9-.9v-4.4a1.7 1.7 0 1 1 3.4 0v4.4a.9.9 0 0 0 .9.9h4a2.2 2.2 0 0 0 2.2-2.2V10.2c0-.72-.34-1.4-.92-1.83l-6.6-4.95Z"></path>
+    </g>
+  </svg>`,
+  navSearch: (size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <g class="nav-svg-outline" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10.7" cy="10.7" r="6.7"></circle>
+      <path d="m15.7 15.7 4.7 4.7"></path>
+    </g>
+    <g class="nav-svg-solid" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10.7" cy="10.7" r="6.7" fill="currentColor" fill-opacity="0.16" stroke-width="2.5"></circle>
+      <path d="m15.7 15.7 4.8 4.8" stroke-width="2.8"></path>
+    </g>
+  </svg>`,
+  navLibrary: (size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <g class="nav-svg-outline" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7.5 3.6h9.6a3.3 3.3 0 0 1 3.3 3.3v9.6" stroke-width="1.8"></path>
+      <rect x="3.5" y="6.6" width="13.8" height="13.8" rx="3.2" stroke-width="1.85"></rect>
+      <path d="M9.4 15.4v-4.7l4-.9v4.7" stroke-width="1.65"></path>
+      <circle cx="8.3" cy="15.5" r="1.15" fill="currentColor" stroke="none"></circle>
+      <circle cx="12.3" cy="14.6" r="1.15" fill="currentColor" stroke="none"></circle>
+    </g>
+    <g class="nav-svg-solid">
+      <path d="M7.5 3.6h9.6a3.3 3.3 0 0 1 3.3 3.3v9.6" stroke="currentColor" stroke-width="2.05" stroke-linecap="round"></path>
+      <rect x="3.5" y="6.6" width="13.8" height="13.8" rx="3.2" fill="currentColor"></rect>
+      <path d="M9.4 15.4v-4.7l4-.9v4.7" stroke="#FFFFFF" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"></path>
+      <circle cx="8.3" cy="15.5" r="1.25" fill="#FFFFFF"></circle>
+      <circle cx="12.3" cy="14.6" r="1.25" fill="#FFFFFF"></circle>
+    </g>
+  </svg>`,
   expand: (size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>`,
   wifi: (size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13a10 10 0 0 1 14 0"></path><path d="M8.5 16.5a5 5 0 0 1 7 0"></path><path d="M2 8.82a15 15 0 0 1 20 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>`,
   wifiOff: (size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"></line><path d="M8.5 16.5a5 5 0 0 1 7 0"></path><path d="M2 8.82a15 15 0 0 1 4.17-2.65"></path><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"></path><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"></path><path d="M5 13a10 10 0 0 1 5.24-2.6"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>`,

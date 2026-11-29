@@ -229,19 +229,28 @@ class HomeFeedService {
     const isFocusMode = !skipSpotlightRoll && Math.random() < 0.30 && artistNames.length > 0;
     const focusArtist = isFocusMode ? this.getNextFocusArtist(artistNames, spotlightArtist) : null;
 
+    const dedupeById = (arr) => {
+      const seen = new Set();
+      return (arr || []).filter(item => {
+        if (!item || !item.id || seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
+    };
+
     const pool = [...SAMPLE_TRACKS, ...generated];
-    const quickPicks = spotlightArtist
+    const quickPicks = dedupeById(spotlightArtist
       ? [
           ...pool.filter(t => (t.artist || '').toLowerCase().includes(spotlightArtist.toLowerCase())),
           ...pool
-        ].slice(0, 12)
-      : pool.slice(0, 12);
-    const topHits = focusArtist
+        ]
+      : pool).slice(0, 12);
+    const topHits = dedupeById(focusArtist
       ? [
           ...pool.filter(t => (t.artist || '').toLowerCase().includes(focusArtist.toLowerCase())),
           ...pool
-        ].slice(0, 10)
-      : [...pool].reverse().slice(0, 10);
+        ]
+      : [...pool].reverse()).slice(0, 10);
     const recommendedVideos = pool.slice(0, 8).map(t => ({
       ...t,
       id: `vid-${t.id}`,
@@ -309,10 +318,11 @@ class HomeFeedService {
         const [qpRes, hitsRes, vidsRes] = await Promise.all([
           this._searchFeedTracks(`${spotlightArtist} popular hits`).catch(() => []),
           this._searchFeedTracks(`${topHitArtist} top tracks official`).catch(() => []),
-          this._searchFeedTracks(`${videoArtist} official music video`).catch(() => [])
+          this._searchFeedTracks(`${videoArtist} official music video`, 'videos').catch(() => [])
         ]);
-        quickPicks = qpRes || [];
-        topHits = hitsRes || [];
+        const isPlayableTrack = (t) => t && (!t.type || t.type === 'Song' || t.type === 'Video');
+        quickPicks = (qpRes || []).filter(isPlayableTrack);
+        topHits = (hitsRes || []).filter(isPlayableTrack);
         videos = vidsRes || [];
       } else {
         // Mode A: Diverse Multi-Artist Blend for Quick Picks (Desktop youtubeMusicService parity)
@@ -324,19 +334,22 @@ class HomeFeedService {
         const [qpResults, hitsRes, vidsRes] = await Promise.all([
           Promise.all(blendArtists.map(name => this._searchFeedTracks(`${name} popular hits`).catch(() => []))),
           this._searchFeedTracks(`${topHitArtist} top tracks official`).catch(() => []),
-          this._searchFeedTracks(`${videoArtist} official music video`).catch(() => [])
+          this._searchFeedTracks(`${videoArtist} official music video`, 'videos').catch(() => [])
         ]);
+        const isPlayableTrack = (t) => t && (!t.type || t.type === 'Song' || t.type === 'Video');
 
         const combinedPicks = [];
         const maxPerArtist = 3;
         for (let i = 0; i < maxPerArtist; i++) {
-          qpResults.forEach(list => {
+          qpResults.forEach(rawList => {
+            const list = (rawList || []).filter(isPlayableTrack);
             if (list && list[i] && !combinedPicks.some(x => (x.videoId && x.videoId === list[i].videoId) || x.id === list[i].id)) {
               combinedPicks.push(list[i]);
             }
           });
         }
-        qpResults.forEach(list => {
+        qpResults.forEach(rawList => {
+          const list = (rawList || []).filter(isPlayableTrack);
           if (list) {
             list.slice(maxPerArtist).forEach(t => {
               if (combinedPicks.length < 24 && !combinedPicks.some(x => (x.videoId && x.videoId === t.videoId) || x.id === t.id)) {
@@ -358,7 +371,7 @@ class HomeFeedService {
           quickPicks = combinedPicks.sort(() => Math.random() - 0.5);
         }
 
-        topHits = hitsRes || [];
+        topHits = (hitsRes || []).filter(isPlayableTrack);
         videos = vidsRes || [];
       }
 
@@ -899,13 +912,20 @@ class HomeFeedService {
       }
     });
 
-    const KNOWN_TYPES = new Set(['Song', 'Video', 'Album', 'Single', 'EP', 'Playlist', 'Artist', 'Episode', 'Podcast', 'Profile']);
+    const KNOWN_TYPES = new Set(['Song', 'Songs', 'Video', 'Videos', 'Album', 'Albums', 'Single', 'Singles', 'EP', 'Playlist', 'Playlists', 'Artist', 'Artists', 'Episode', 'Episodes', 'Podcast', 'Podcasts', 'Profile', 'Profiles']);
+    const SECTION_HEADERS = new Set([
+      'songs', 'song', 'top result', 'top results', 'videos', 'video', 'albums', 'album',
+      'singles', 'singles & eps', 'playlists', 'community playlists', 'featured playlists',
+      'artists', 'artist', 'episodes', 'podcasts', 'profiles', 'music videos'
+    ]);
 
     shelves.forEach((shelf) => {
-      const shelfArtist =
+      const rawShelfTitle = (
         shelf?.title?.runs?.[0]?.text ||
         shelf?.header?.musicCardShelfHeaderBasicRenderer?.title?.runs?.[0]?.text ||
-        '';
+        ''
+      ).trim();
+      const shelfArtist = SECTION_HEADERS.has(rawShelfTitle.toLowerCase()) ? '' : rawShelfTitle;
       const list = shelf?.contents || [];
 
       list.forEach((wrapper) => {
@@ -925,7 +945,7 @@ class HomeFeedService {
         if (!videoId || !title) return;
 
         let type = defaultType;
-        let artist = shelfArtist || '';
+        let artist = '';
         let album = '';
         let durationFormatted = '';
         let views = '';
@@ -956,7 +976,10 @@ class HomeFeedService {
         const remainingText = [];
         textParts.forEach((part, idx) => {
           if (idx === 0 && KNOWN_TYPES.has(part)) {
-            type = part;
+            type = part.replace(/s$/i, '');
+            return;
+          }
+          if (SECTION_HEADERS.has(part.toLowerCase())) {
             return;
           }
           if (!durationFormatted && this._parseDurationSeconds(part) > 0) {
@@ -973,8 +996,10 @@ class HomeFeedService {
           remainingText.push(part);
         });
 
-        if (!artist && remainingText.length > 0) {
+        if (remainingText.length > 0) {
           artist = remainingText[0];
+        } else if (shelfArtist) {
+          artist = shelfArtist;
         }
         if (!album && remainingText.length > 1) {
           album = remainingText[1];

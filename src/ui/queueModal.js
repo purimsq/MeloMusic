@@ -3,7 +3,7 @@ import { Icons } from './icons.js';
 import { DEFAULT_FALLBACK_COVER } from '../data/samples.js';
 import { getTrackArtworkUrl } from '../services/artworkService.js';
 import { Storage } from '../services/storage.js';
-import { bindSwipePlayNext, emitToast, escapeHtml, showAddToPlaylistModal, showSaveQueueModal } from '../utils/uiHelpers.js';
+import { bindSwipePlayNext, buildSheetLoaderHtml, emitToast, escapeHtml, openSheetWithRelay, showAddToPlaylistModal, showSaveQueueModal } from '../utils/uiHelpers.js';
 
 function formatQueueDuration(sec) {
   const total = Number(sec);
@@ -29,20 +29,16 @@ function showQueueItemActionSheet(track, realIdx, { isNowPlaying = false, isHist
   sheet.style.zIndex = '1150';
 
   sheet.innerHTML = `
-    <div class="auth-modal-card track-action-sheet-card is-loading-phase" id="queue-item-action-card">
+    ${buildSheetLoaderHtml('Loading queue actions...')}
+    <div class="auth-modal-card track-action-sheet-card is-ready-phase" id="queue-item-action-card">
       <div class="sheet-drag-handle"></div>
-
-      <div class="track-action-loading-wrap">
-        <div class="ceramic-spinner" style="width: 26px; height: 26px; border-width: 2.5px;"></div>
-        <span>Loading queue actions...</span>
-      </div>
 
       <div class="track-action-content-wrap">
         <div style="display: flex; align-items: center; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-subtle);">
           <img src="${getTrackArtworkUrl(track)}" alt="${escapeHtml(track.title || '')}" style="width: 46px; height: 46px; border-radius: 10px; object-fit: cover; flex-shrink: 0;" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
           <div style="flex: 1; min-width: 0;">
-            <div style="font-size: 14.5px; font-weight: 800; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(track.title || 'Unknown Track')}</div>
-            <div style="font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(track.artist || 'Unknown Artist')}</div>
+            <div style="font-size: 14.5px; font-weight: 800; color: var(--text-primary); line-height: 1.28; overflow-wrap: anywhere;">${escapeHtml(track.title || 'Unknown Track')}</div>
+            <div style="font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${escapeHtml(track.artist || 'Unknown Artist')}</div>
           </div>
           <button type="button" class="btn-circle-nav" id="btn-close-q-item-sheet" title="Close">
             ${Icons.close(18)}
@@ -85,11 +81,11 @@ function showQueueItemActionSheet(track, realIdx, { isNowPlaying = false, isHist
     </div>
   `;
 
-  let revealTimer = null;
+  let cancelRelay = () => {};
   const close = () => {
-    clearTimeout(revealTimer);
+    cancelRelay();
     sheet.classList.remove('open');
-    setTimeout(() => sheet.remove(), 380);
+    setTimeout(() => sheet.remove(), 360);
   };
 
   sheet.querySelector('#btn-close-q-item-sheet')?.addEventListener('click', close);
@@ -135,27 +131,19 @@ function showQueueItemActionSheet(track, realIdx, { isNowPlaying = false, isHist
   });
 
   document.body.appendChild(sheet);
-  void sheet.offsetWidth;
-  requestAnimationFrame(() => sheet.classList.add('open'));
-
-  revealTimer = setTimeout(() => {
-    const card = sheet.querySelector('#queue-item-action-card');
-    if (card) {
-      card.classList.remove('is-loading-phase');
-      card.classList.add('is-ready-phase');
-    }
-  }, 360);
+  cancelRelay = openSheetWithRelay(sheet, { loadingMs: 320 });
 }
 
 export function renderQueueModal(container, { audioEngine, onSelectTrack }) {
   let isOpen = false;
   let isLoadingSkeleton = false;
   let showPlayedHistory = false;
-  let skeletonTimer = null;
+  let cancelQueueRelay = () => {};
   let reshuffleFeedbackTimer = null;
 
   container.innerHTML = `
     <div class="queue-sheet-overlay" id="queue-sheet-overlay">
+      ${buildSheetLoaderHtml('Loading playing queue...')}
       <div class="queue-sheet-modal" id="queue-sheet-modal">
         <div class="queue-sheet-drag-zone" id="queue-sheet-drag-zone">
           <div class="queue-grab-bar"></div>
@@ -205,7 +193,7 @@ export function renderQueueModal(container, { audioEngine, onSelectTrack }) {
 
   const close = () => {
     isOpen = false;
-    clearTimeout(skeletonTimer);
+    cancelQueueRelay();
     clearTimeout(reshuffleFeedbackTimer);
     if (sheetModal) {
       sheetModal.style.transform = '';
@@ -216,18 +204,12 @@ export function renderQueueModal(container, { audioEngine, onSelectTrack }) {
 
   const open = () => {
     isOpen = true;
-    isLoadingSkeleton = true;
+    isLoadingSkeleton = false;
     showPlayedHistory = false;
+    cancelQueueRelay();
     resetReshuffleButton();
     renderQueue();
-    overlay?.classList.add('open');
-
-    clearTimeout(skeletonTimer);
-    skeletonTimer = setTimeout(() => {
-      if (!isOpen) return;
-      isLoadingSkeleton = false;
-      renderQueue();
-    }, 340);
+    cancelQueueRelay = openSheetWithRelay(overlay, { loadingMs: 300 });
   };
 
   function resetReshuffleButton() {

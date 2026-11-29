@@ -107,15 +107,15 @@ class App {
         <!-- Floating Bottom Navigation Bar -->
         <nav class="floating-bottom-nav" id="floating-bottom-nav" style="display: none;">
           <button class="nav-tab-item active" data-tab="home" title="Home">
-            ${Icons.home(22)}
+            <span class="nav-tab-icon-wrap">${Icons.navHome(21)}</span>
             <span>Home</span>
           </button>
           <button class="nav-tab-item" data-tab="search" title="Search">
-            ${Icons.search(22)}
+            <span class="nav-tab-icon-wrap">${Icons.navSearch(21)}</span>
             <span>Search</span>
           </button>
           <button class="nav-tab-item" data-tab="library" title="Library">
-            ${Icons.library(22)}
+            <span class="nav-tab-icon-wrap">${Icons.navLibrary(21)}</span>
             <span>Library</span>
           </button>
         </nav>
@@ -1523,16 +1523,56 @@ window.addEventListener('unhandledrejection', (event) => {
   event.preventDefault();
 });
 
-function dismissLaunchSplash() {
+// Keep bottom modal inputs comfortably visible above the overlay keyboard (including fallback on older Android ROMs)
+let imeFocusScrollTimer = null;
+document.addEventListener('focusin', (e) => {
+  const target = e.target;
+  if (!(target instanceof HTMLElement)) return;
+  const modalCard = target.closest('.auth-modal-card, .playlist-popup-card');
+  if (!modalCard) {
+    document.documentElement.style.setProperty('--ime-fallback', '0px');
+    return;
+  }
+  clearTimeout(imeFocusScrollTimer);
+  imeFocusScrollTimer = setTimeout(() => {
+    const imeRaw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--android-ime-bottom')) || 0;
+    if (imeRaw <= 0) {
+      document.documentElement.style.setProperty('--ime-fallback', '34dvh');
+    } else {
+      document.documentElement.style.setProperty('--ime-fallback', '0px');
+    }
+    try { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {}
+  }, 180);
+});
+
+document.addEventListener('focusout', () => {
+  clearTimeout(imeFocusScrollTimer);
+  imeFocusScrollTimer = setTimeout(() => {
+    const active = document.activeElement;
+    if (!active || !active.closest?.('.auth-modal-card, .playlist-popup-card')) {
+      document.documentElement.style.setProperty('--ime-fallback', '0px');
+    }
+  }, 120);
+});
+
+let splashDismissTimer = null;
+
+function dismissLaunchSplash(holdMs = 6200) {
   const splash = document.getElementById('muse-launch-splash');
   if (!splash) return;
-  requestAnimationFrame(() => {
+  clearTimeout(splashDismissTimer);
+  const hideNow = () => {
+    splash.classList.add('is-leaving');
     setTimeout(() => {
-      splash.classList.add('is-leaving');
-      setTimeout(() => {
-        try { splash.remove(); } catch {}
-      }, 420);
-    }, 550);
+      try { splash.remove(); } catch {}
+    }, 480);
+  };
+  splash.addEventListener('click', () => {
+    clearTimeout(splashDismissTimer);
+    hideNow();
+  }, { once: true });
+  requestAnimationFrame(() => {
+    splashDismissTimer = setTimeout(hideNow, holdMs);
   });
 }
 

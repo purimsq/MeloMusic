@@ -129,7 +129,10 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
         <div class="player-info-container ytm-info-row">
           <div class="player-info-text">
             <h2 class="player-track-title ytm-track-title" id="player-track-title">
-              ${currentTrack ? currentTrack.title : 'No Track Playing'}
+              <span class="ytm-title-marquee-track" id="player-track-title-track">
+                <span class="ytm-title-copy" id="player-track-title-primary"></span>
+                <span class="ytm-title-copy ytm-title-copy-dup" id="player-track-title-dup" aria-hidden="true"></span>
+              </span>
             </h2>
             <p class="player-artist-name ytm-artist-name" id="player-artist-name">
               ${currentTrack ? currentTrack.artist : 'MUSE Player'}
@@ -222,8 +225,77 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   const centerSpinnerLabel = container.querySelector('#ytm-center-spinner-label');
   const coverImg = container.querySelector('#player-cover-image');
   const trackTitle = container.querySelector('#player-track-title');
+  const trackTitleTrack = container.querySelector('#player-track-title-track');
+  const trackTitlePrimary = container.querySelector('#player-track-title-primary');
+  const trackTitleDup = container.querySelector('#player-track-title-dup');
   const artistName = container.querySelector('#player-artist-name');
   const headerTitle = container.querySelector('#player-header-title');
+
+  let lastMarqueeKey = '';
+  let titleMarqueeRaf = null;
+  let isPlayerCleanedUp = false;
+
+  const syncTitleMarquee = (forceRestart = false) => {
+    if (isPlayerCleanedUp || !trackTitle || !trackTitleTrack || !trackTitlePrimary) return;
+    const availableWidth = trackTitle.parentElement?.clientWidth || trackTitle.clientWidth;
+    if (availableWidth <= 0) return;
+
+    const textWidth = trackTitlePrimary.getBoundingClientRect().width;
+    const shouldMarquee = textWidth > availableWidth + 1.5;
+
+    if (!shouldMarquee) {
+      lastMarqueeKey = '';
+      trackTitle.classList.remove('is-marquee');
+      trackTitleTrack.style.removeProperty('--marquee-shift');
+      trackTitleTrack.style.removeProperty('--marquee-dur');
+      return;
+    }
+
+    const gapPx = 40;
+    const distance = textWidth + gapPx;
+    const durationSec = Math.max(5.5, Math.min(20, (distance / 38) / 0.84));
+    const key = `${Math.round(textWidth)}:${Math.round(availableWidth)}:${trackTitlePrimary.textContent}`;
+    if (!forceRestart && key === lastMarqueeKey && trackTitle.classList.contains('is-marquee')) {
+      return;
+    }
+    lastMarqueeKey = key;
+
+    if (forceRestart && trackTitle.classList.contains('is-marquee')) {
+      trackTitle.classList.remove('is-marquee');
+      void trackTitleTrack.offsetWidth;
+    }
+
+    trackTitleTrack.style.setProperty('--marquee-shift', `-${distance.toFixed(2)}px`);
+    trackTitleTrack.style.setProperty('--marquee-dur', `${durationSec.toFixed(2)}s`);
+    trackTitle.classList.add('is-marquee');
+  };
+
+  const scheduleSyncTitleMarquee = (forceRestart = false) => {
+    if (isPlayerCleanedUp) return;
+    if (titleMarqueeRaf !== null) cancelAnimationFrame(titleMarqueeRaf);
+    titleMarqueeRaf = requestAnimationFrame(() => {
+      titleMarqueeRaf = null;
+      syncTitleMarquee(forceRestart);
+    });
+  };
+
+  const setTrackTitleText = (nextTitle) => {
+    const label = nextTitle || 'Unknown Title';
+    if (trackTitlePrimary) trackTitlePrimary.textContent = label;
+    if (trackTitleDup) trackTitleDup.textContent = label;
+    if (trackTitle) trackTitle.classList.remove('is-marquee');
+    lastMarqueeKey = '';
+    scheduleSyncTitleMarquee(true);
+  };
+
+  setTrackTitleText(currentTrack ? (currentTrack.title || 'No Track Playing') : 'No Track Playing');
+  const titleResizeObserver = (typeof ResizeObserver === 'function' && trackTitle?.parentElement)
+    ? new ResizeObserver(() => scheduleSyncTitleMarquee(false))
+    : null;
+  if (titleResizeObserver && trackTitle?.parentElement) {
+    titleResizeObserver.observe(trackTitle.parentElement);
+  }
+  document.fonts?.ready?.then(() => scheduleSyncTitleMarquee(false));
 
   const scrubberBlock = container.querySelector('#ytm-scrubber-block');
   const scrubberHitarea = container.querySelector('#ytm-scrubber-hitarea');
@@ -240,14 +312,14 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   const lyricsBtn = container.querySelector('#btn-top-lyrics');
 
   let isSeeking = false;
-  let wasPlayingBeforeSeek = false;
-  let pausedForDrag = false;
-  let holdPauseTimer = null;
+  let isScrubDragging = false;
   let startClientX = 0;
+  let dragRectLeft = 0;
+  let dragRectWidth = 0;
   let currentProgressRatio = initialProg;
   let lastSeekTouchAt = 0;
+  let seekLockUntil = 0;
   let scrubRafId = null;
-  let snapGlowTimer = null;
 
   let cachedHitWidth = 0;
 
@@ -414,9 +486,10 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     if (progressThumb) {
       if (trackW > 0) {
         progressThumb.style.left = '0px';
-        progressThumb.style.transform = `translate3d(${px.toFixed(2)}px, -50%, 0)`;
+        progressThumb.style.transform = `translate3d(${px.toFixed(2)}px, -50%, 0) translateX(-50%)`;
       } else {
         progressThumb.style.left = `${(safe * 100).toFixed(3)}%`;
+        progressThumb.style.transform = 'translate3d(-50%, -50%, 0)';
       }
     }
     if (seekTooltip) {
@@ -425,6 +498,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
         seekTooltip.style.transform = `translate3d(${px.toFixed(2)}px, 0, 0) translateX(-50%)`;
       } else {
         seekTooltip.style.left = `${(safe * 100).toFixed(3)}%`;
+        seekTooltip.style.transform = 'translate3d(-50%, 0, 0)';
       }
       if (elapsedSec !== null) seekTooltip.textContent = formatTime(elapsedSec);
     }
@@ -442,6 +516,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   const onPlayerResize = () => {
     cachedHitWidth = scrubberHitarea?.clientWidth || 0;
     renderScrubber(currentProgressRatio);
+    scheduleSyncTitleMarquee(false);
   };
   window.addEventListener('resize', onPlayerResize);
 
@@ -488,7 +563,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
 
   // Audio Engine Subscriptions
   const unsubTime = audioEngine.subscribe('timeUpdate', ({ currentTime, duration, progress }) => {
-    if (isSeeking) return;
+    if (isSeeking || Date.now() < seekLockUntil) return;
     const cur = isNaN(currentTime) ? 0 : Math.max(0, currentTime);
     const dur = parseDur(duration || audioEngine.currentTrack?.duration || 0);
     const calcProg = dur > 0 ? Math.min(1, cur / dur) : (progress || 0);
@@ -517,7 +592,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
 
   const unsubTrack = audioEngine.subscribe('trackChange', (track) => {
     if (!track) return;
-    if (trackTitle) trackTitle.textContent = track.title || 'Unknown Title';
+    setTrackTitleText(track.title || 'Unknown Title');
     if (artistName) artistName.textContent = track.artist || 'Unknown Artist';
     if (coverImg) {
       coverImg.src = DEFAULT_FALLBACK_COVER;
@@ -588,6 +663,9 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   }
 
   function calculateLinearProgress(clientX) {
+    if (dragRectWidth > 0) {
+      return Math.max(0, Math.min(1, (clientX - dragRectLeft) / dragRectWidth));
+    }
     if (!scrubberHitarea) return currentProgressRatio;
     const rect = scrubberHitarea.getBoundingClientRect();
     if (!rect.width) return 0;
@@ -595,30 +673,23 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   }
 
   function startSeeking(e) {
-    cachedHitWidth = scrubberHitarea?.clientWidth || cachedHitWidth;
+    const rect = scrubberHitarea?.getBoundingClientRect();
+    if (rect && rect.width > 0) {
+      dragRectLeft = rect.left;
+      dragRectWidth = rect.width;
+      cachedHitWidth = rect.width;
+    }
     isSeeking = true;
-    pausedForDrag = false;
+    isScrubDragging = false;
     lastSeekTouchAt = Date.now();
     startClientX = getPointerX(e);
-    wasPlayingBeforeSeek = audioEngine.isPlaying;
 
-    if (snapGlowTimer) {
-      clearTimeout(snapGlowTimer);
-      scrubberBlock?.classList.remove('is-snap-animating');
-    }
-
-    // Pause audio only if user holds/drags (> 110ms) so quick taps seek smoothly with zero audio stutter
-    clearTimeout(holdPauseTimer);
-    holdPauseTimer = setTimeout(() => {
-      if (isSeeking && wasPlayingBeforeSeek) {
-        pausedForDrag = true;
-        audioEngine.pause();
-      }
-    }, 110);
-
+    scrubberBlock?.classList.remove('is-scrub-dragging');
     scrubberBlock?.classList.add('is-seeking');
+
     const prog = calculateLinearProgress(startClientX);
     const dur = parseDur(audioEngine.duration || audioEngine.currentTrack?.duration || 0);
+    // Double rAF isn't needed on existing layer; keep tap transition smooth
     renderScrubber(prog, prog * dur, dur);
   }
 
@@ -626,10 +697,9 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     if (!isSeeking) return;
     lastSeekTouchAt = Date.now();
     const x = getPointerX(e);
-    if (!pausedForDrag && wasPlayingBeforeSeek && Math.abs(x - startClientX) > 6) {
-      clearTimeout(holdPauseTimer);
-      pausedForDrag = true;
-      audioEngine.pause();
+    if (!isScrubDragging && Math.abs(x - startClientX) > 3) {
+      isScrubDragging = true;
+      scrubberBlock?.classList.add('is-scrub-dragging');
     }
 
     if (scrubRafId !== null) return;
@@ -642,30 +712,31 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     });
   }
 
-  function endSeeking() {
+  function endSeeking(e) {
     if (!isSeeking) return;
-    clearTimeout(holdPauseTimer);
     if (scrubRafId !== null) {
       cancelAnimationFrame(scrubRafId);
       scrubRafId = null;
     }
+    if (e && (e.type === 'touchend' || e.type === 'mouseup')) {
+      const endX = getPointerX(e);
+      if (typeof endX === 'number' && !isNaN(endX)) {
+        const finalProg = calculateLinearProgress(endX);
+        const dur = parseDur(audioEngine.duration || audioEngine.currentTrack?.duration || 0);
+        renderScrubber(finalProg, finalProg * dur, dur);
+      }
+    }
     isSeeking = false;
+    isScrubDragging = false;
+    dragRectWidth = 0;
+    scrubberBlock?.classList.remove('is-scrub-dragging');
     scrubberBlock?.classList.remove('is-seeking');
-    scrubberBlock?.classList.add('is-snap-animating');
-    snapGlowTimer = setTimeout(() => {
-      scrubberBlock?.classList.remove('is-snap-animating');
-    }, 240);
 
     const dur = parseDur(audioEngine.duration || audioEngine.currentTrack?.duration || 0);
     const targetSec = currentProgressRatio * dur;
+    seekLockUntil = Date.now() + 500;
     renderScrubber(currentProgressRatio, targetSec, dur);
     audioEngine.seekRatio(currentProgressRatio);
-
-    if (pausedForDrag && wasPlayingBeforeSeek) {
-      audioEngine.play();
-    }
-    pausedForDrag = false;
-    wasPlayingBeforeSeek = false;
   }
 
   const onMouseDown = (e) => {
@@ -847,11 +918,45 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     }
   };
 
-  const endPlayerGesture = () => {
+  let lastCoverTapAt = 0;
+  let lastTouchEndAt = 0;
+
+  const triggerDoubleTapLike = async () => {
+    if (!audioEngine.currentTrack || isStageKaraoke) return;
+    const liked = await Storage.toggleLikeSong(audioEngine.currentTrack);
+    if (heartBtn) {
+      heartBtn.classList.toggle('liked', liked);
+      heartBtn.innerHTML = Icons.heart(23, liked);
+    }
+    if (artworkCard) {
+      artworkCard.querySelector('.ytm-cover-like-burst')?.remove();
+      const burst = document.createElement('div');
+      burst.className = `ytm-cover-like-burst ${liked ? '' : 'is-unlike'}`;
+      burst.innerHTML = Icons.heart(72, liked);
+      artworkCard.appendChild(burst);
+      setTimeout(() => burst.remove(), 700);
+    }
+  };
+
+  const endPlayerGesture = (e) => {
     if (!gestActive) return;
     gestActive = false;
     const axis = gestAxis;
     gestAxis = null;
+
+    if (!axis && !gestFromTopBar && !isStageKaraoke && e?.type === 'touchend') {
+      lastTouchEndAt = Date.now();
+      const tapOnCard = e.target?.closest?.('#ytm-artwork-card');
+      if (tapOnCard) {
+        if (lastTouchEndAt - lastCoverTapAt < 320) {
+          lastCoverTapAt = 0;
+          triggerDoubleTapLike();
+        } else {
+          lastCoverTapAt = lastTouchEndAt;
+        }
+      }
+      return;
+    }
 
     if (axis === 'vertical') {
       const h = container?.clientHeight || window.innerHeight || 720;
@@ -902,6 +1007,11 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   topBarEl?.addEventListener('mousedown', (e) => startPlayerGesture(e, true));
   artworkStageEl?.addEventListener('touchstart', (e) => startPlayerGesture(e, false), { passive: true });
   artworkStageEl?.addEventListener('mousedown', (e) => startPlayerGesture(e, false));
+  const onCoverDblClick = () => {
+    if (Date.now() - lastTouchEndAt < 600) return;
+    triggerDoubleTapLike();
+  };
+  artworkCard?.addEventListener('dblclick', onCoverDblClick);
   window.addEventListener('touchmove', movePlayerGesture, { passive: false });
   window.addEventListener('mousemove', movePlayerGesture);
   window.addEventListener('touchend', endPlayerGesture);
@@ -951,9 +1061,10 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   });
 
   container._cleanupPlayer = () => {
-    clearTimeout(holdPauseTimer);
-    clearTimeout(snapGlowTimer);
+    isPlayerCleanedUp = true;
     if (scrubRafId !== null) cancelAnimationFrame(scrubRafId);
+    if (titleMarqueeRaf !== null) cancelAnimationFrame(titleMarqueeRaf);
+    titleResizeObserver?.disconnect();
     clearInterval(seekWatchdog);
     window.removeEventListener('resize', onPlayerResize);
     window.removeEventListener('mousemove', onMouseMove);
@@ -962,6 +1073,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     window.removeEventListener('touchend', endSeeking);
     window.removeEventListener('touchcancel', endSeeking);
     window.removeEventListener('blur', endSeeking);
+    artworkCard?.removeEventListener('dblclick', onCoverDblClick);
     window.removeEventListener('touchmove', movePlayerGesture);
     window.removeEventListener('mousemove', movePlayerGesture);
     window.removeEventListener('touchend', endPlayerGesture);

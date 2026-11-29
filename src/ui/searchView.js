@@ -242,7 +242,8 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
     const durText = track.duration > 0
       ? formatTime(track.duration)
       : (track.durationFormatted && track.durationFormatted !== '0:00' ? track.durationFormatted : '');
-    const subText = track.subtitle || `${typeLabel} • ${track.artist}${track.views ? ` • ${track.views}` : ''}`;
+    const baseSub = track.subtitle || `${typeLabel} • ${track.artist}${track.views ? ` • ${track.views}` : ''}`;
+    const subText = durText && !baseSub.includes(durText) ? `${baseSub} • ${durText}` : baseSub;
 
     return `
       <div class="yt-search-result-row ${isCurrent ? 'playing' : ''}" data-track-idx="${idx}" data-track-id="${escapeHtml(track.id)}" data-pool="${listRef === searchResults ? 'search' : 'discover'}">
@@ -259,8 +260,6 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
           <span class="flat-row-sub">${escapeHtml(subText)}</span>
         </div>
         <div class="flat-row-trailing">
-          <span class="search-type-pill">${escapeHtml(typeLabel)}</span>
-          ${durText ? `<span class="flat-row-dur hide-xs">${durText}</span>` : ''}
           <button type="button" class="btn-row-heart btn-row-like ${isLiked ? 'liked' : ''}" data-like-id="${escapeHtml(track.id)}" title="${isLiked ? 'Unlike' : 'Save to Liked'}">
             ${Icons.heart(15, isLiked)}
           </button>

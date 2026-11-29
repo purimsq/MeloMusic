@@ -17,6 +17,65 @@ export function emitToast(message, isSuccess = true) {
   window.dispatchEvent(new CustomEvent('melo-toast', { detail: { message, isSuccess } }));
 }
 
+/**
+ * Reusable compact loading card that slides cleanly down as the ready sheet rises.
+ */
+export function buildSheetLoaderHtml(label = 'Loading...') {
+  return `
+    <div class="sheet-loader-float" aria-hidden="true">
+      <div class="sheet-drag-handle"></div>
+      <div class="sheet-loader-inner">
+        <div class="ceramic-spinner" style="width: 26px; height: 26px; border-width: 2.5px;"></div>
+        <span>${escapeHtml(label)}</span>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Opens a bottom sheet with Blurred Backdrop + Loading Card -> Ready Card relay.
+ * Returns a cleanup/cancel function if the sheet closes mid-relay.
+ */
+export function openSheetWithRelay(sheetEl, { loadingMs = 340, onReady } = {}) {
+  if (!sheetEl) return () => {};
+  sheetEl.classList.remove('is-ready-phase');
+  sheetEl.classList.add('is-loading-phase');
+  void sheetEl.offsetHeight;
+  let timer = null;
+  let cancelled = false;
+  requestAnimationFrame(() => {
+    if (cancelled) return;
+    requestAnimationFrame(() => {
+      if (cancelled) return;
+      sheetEl.classList.add('open');
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        sheetEl.classList.remove('is-loading-phase');
+        sheetEl.classList.add('is-ready-phase');
+        if (typeof onReady === 'function') onReady();
+      }, loadingMs);
+    });
+  });
+  return () => {
+    cancelled = true;
+    clearTimeout(timer);
+  };
+}
+
+/**
+ * Forces frame-0 compositor layout before adding `.open` so Android WebView
+ * plays a butter-smooth GPU slide without first-frame snapping.
+ */
+export function openSheetSmoothly(sheetEl) {
+  if (!sheetEl) return;
+  void sheetEl.offsetHeight;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      sheetEl.classList.add('open');
+    });
+  });
+}
+
 export function escapeHtml(str = '') {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -99,7 +158,7 @@ export function showConfirmModal({
 
     const backdrop = document.createElement('div');
     backdrop.id = 'muse-confirm-modal-backdrop';
-    backdrop.className = 'playlist-popup-backdrop open';
+    backdrop.className = 'playlist-popup-backdrop';
     backdrop.style.zIndex = '1200';
     backdrop.innerHTML = `
       <div class="playlist-popup-card" style="max-width: 340px;">
@@ -153,6 +212,7 @@ export function showConfirmModal({
     });
 
     document.body.appendChild(backdrop);
+    openSheetSmoothly(backdrop);
   });
 }
 
@@ -172,16 +232,11 @@ export function showAddToPlaylistModal(track) {
   const playlists = Storage.getPlaylists();
 
   sheet.innerHTML = `
-    <div class="auth-modal-card muse-sheet-card playlist-picker-sheet-card is-loading-phase" id="global-pl-picker-card">
+    ${buildSheetLoaderHtml('Loading your playlists...')}
+    <div class="auth-modal-card muse-sheet-card playlist-picker-sheet-card is-ready-phase" id="global-pl-picker-card">
       <div class="sheet-drag-handle"></div>
 
-      <!-- Stage 1: Loading Spinner -->
-      <div class="sheet-loading-wrap">
-        <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
-        <span>Loading your playlists...</span>
-      </div>
-
-      <!-- Stage 2: Styled Playlist Picker -->
+      <!-- Styled Playlist Picker -->
       <div class="sheet-content-wrap">
         <div class="auth-modal-header" style="margin-bottom: 4px;">
           <div style="min-width: 0; padding-right: 10px;">
@@ -222,11 +277,11 @@ export function showAddToPlaylistModal(track) {
     </div>
   `;
 
-  let revealTimer = null;
+  let cancelRelay = () => {};
   const close = () => {
-    clearTimeout(revealTimer);
+    cancelRelay();
     sheet.classList.remove('open');
-    setTimeout(() => sheet.remove(), 460);
+    setTimeout(() => sheet.remove(), 360);
   };
 
   sheet.querySelector('#btn-close-global-pl-picker')?.addEventListener('click', close);
@@ -260,20 +315,11 @@ export function showAddToPlaylistModal(track) {
   });
 
   document.body.appendChild(sheet);
-  void sheet.offsetWidth;
-  requestAnimationFrame(() => sheet.classList.add('open'));
-
-  revealTimer = setTimeout(() => {
-    const card = sheet.querySelector('#global-pl-picker-card');
-    if (card) {
-      card.classList.remove('is-loading-phase');
-      card.classList.add('is-ready-phase');
-    }
-  }, 460);
+  cancelRelay = openSheetWithRelay(sheet, { loadingMs: 320 });
 }
 
 /**
- * Reusable Track Action Menu (Smooth slow bottom entrance with spinner morphing into options)
+ * Reusable Track Action Menu (Smooth blurred relay from compact loader to options)
  */
 export function showTrackActionMenu(track, { audioEngine } = {}) {
   if (!track) return;
@@ -289,22 +335,17 @@ export function showTrackActionMenu(track, { audioEngine } = {}) {
   sheet.style.zIndex = '1140';
 
   sheet.innerHTML = `
-    <div class="auth-modal-card track-action-sheet-card is-loading-phase" id="track-action-card">
+    ${buildSheetLoaderHtml('Loading track options...')}
+    <div class="auth-modal-card track-action-sheet-card is-ready-phase" id="track-action-card">
       <div class="sheet-drag-handle"></div>
 
-      <!-- Phase 1: Compact Spinner State -->
-      <div class="track-action-loading-wrap" id="track-action-loading-wrap">
-        <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
-        <span>Loading track options...</span>
-      </div>
-
-      <!-- Phase 2: Full Action Sheet Content (Smoothly revealed from spinner) -->
+      <!-- Full Action Sheet Content -->
       <div class="track-action-content-wrap" id="track-action-content-wrap">
         <div style="display: flex; align-items: center; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-subtle);">
           <img src="${getTrackArtworkUrl(track)}" alt="${track.title}" style="width: 46px; height: 46px; border-radius: 10px; object-fit: cover;" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
-          <div style="flex: 1; overflow: hidden;">
-            <div style="font-size: 14.5px; font-weight: 800; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${track.title}</div>
-            <div style="font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${track.artist}</div>
+          <div style="flex: 1; min-width: 0;">
+            <div style="font-size: 14.5px; font-weight: 800; color: var(--text-primary); line-height: 1.28; overflow-wrap: anywhere;">${track.title}</div>
+            <div style="font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">${track.artist}</div>
           </div>
           <button type="button" class="btn-circle-nav" id="btn-close-track-actions" title="Close">
             ${Icons.close(18)}
@@ -331,11 +372,11 @@ export function showTrackActionMenu(track, { audioEngine } = {}) {
     </div>
   `;
 
-  let revealTimer = null;
+  let cancelRelay = () => {};
   const close = () => {
-    clearTimeout(revealTimer);
+    cancelRelay();
     sheet.classList.remove('open');
-    setTimeout(() => sheet.remove(), 380);
+    setTimeout(() => sheet.remove(), 360);
   };
 
   sheet.querySelector('#btn-close-track-actions')?.addEventListener('click', close);
@@ -379,19 +420,7 @@ export function showTrackActionMenu(track, { audioEngine } = {}) {
   });
 
   document.body.appendChild(sheet);
-  void sheet.offsetWidth;
-  requestAnimationFrame(() => {
-    sheet.classList.add('open');
-  });
-
-  // Morph smoothly from bottom loading spinner into the full action menu
-  revealTimer = setTimeout(() => {
-    const card = sheet.querySelector('#track-action-card');
-    if (card) {
-      card.classList.remove('is-loading-phase');
-      card.classList.add('is-ready-phase');
-    }
-  }, 460);
+  cancelRelay = openSheetWithRelay(sheet, { loadingMs: 320 });
 }
 
 /**
@@ -416,16 +445,11 @@ export function showSaveQueueModal(queueTracks = []) {
   sheet.style.zIndex = '1160';
 
   sheet.innerHTML = `
-    <div class="auth-modal-card muse-sheet-card save-queue-sheet-card is-loading-phase" id="save-queue-card">
+    ${buildSheetLoaderHtml('Scanning playlists for duplicates...')}
+    <div class="auth-modal-card muse-sheet-card save-queue-sheet-card is-ready-phase" id="save-queue-card">
       <div class="sheet-drag-handle"></div>
 
-      <!-- Phase 1: Compact Loading Spinner -->
-      <div class="sheet-loading-wrap">
-        <div class="ceramic-spinner" style="width: 28px; height: 28px; border-width: 2.5px;"></div>
-        <span>Scanning playlists for duplicates...</span>
-      </div>
-
-      <!-- Phase 2: Save Queue Picker & Inline Creator -->
+      <!-- Save Queue Picker & Inline Creator -->
       <div class="sheet-content-wrap save-queue-content">
         <div class="auth-modal-header" style="margin-bottom: 6px;">
           <div style="min-width: 0; padding-right: 10px;">
@@ -465,11 +489,11 @@ export function showSaveQueueModal(queueTracks = []) {
     </div>
   `;
 
-  let revealTimer = null;
+  let cancelRelay = () => {};
   const close = () => {
-    clearTimeout(revealTimer);
+    cancelRelay();
     sheet.classList.remove('open');
-    setTimeout(() => sheet.remove(), 460);
+    setTimeout(() => sheet.remove(), 360);
   };
 
   const getCustomPlaylists = () =>
@@ -620,16 +644,7 @@ export function showSaveQueueModal(queueTracks = []) {
 
   renderPlaylistsAndFooter();
   document.body.appendChild(sheet);
-  void sheet.offsetWidth;
-  requestAnimationFrame(() => sheet.classList.add('open'));
-
-  revealTimer = setTimeout(() => {
-    const card = sheet.querySelector('#save-queue-card');
-    if (card) {
-      card.classList.remove('is-loading-phase');
-      card.classList.add('is-ready-phase');
-    }
-  }, 420);
+  cancelRelay = openSheetWithRelay(sheet, { loadingMs: 320 });
 }
 
 /**
@@ -948,7 +963,6 @@ export function showSignOutModal({ profile, onConfirmSignOut, onComplete } = {})
 
   renderState();
   document.body.appendChild(overlay);
-  void overlay.offsetWidth;
-  requestAnimationFrame(() => overlay.classList.add('open'));
+  openSheetSmoothly(overlay);
 }
 
