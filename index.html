@@ -30,32 +30,6 @@
         height: 100%;
         background-color: #EBEBE9 !important;
       }
-      #muse-boot-cover {
-        position: fixed;
-        inset: 0;
-        z-index: 100000;
-        background-color: #EBEBE9;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        opacity: 1;
-        transition: opacity 0.22s ease;
-      }
-      #muse-boot-cover.is-done {
-        opacity: 0;
-        pointer-events: none;
-      }
-      .muse-boot-spinner {
-        width: 28px;
-        height: 28px;
-        border-radius: 50%;
-        border: 2.5px solid rgba(18, 18, 18, 0.14);
-        border-top-color: #121212;
-        animation: museBootSpin 0.72s linear infinite;
-      }
-      @keyframes museBootSpin {
-        to { transform: rotate(360deg); }
-      }
       #muse-launch-splash {
         position: fixed;
         inset: 0;
@@ -69,13 +43,11 @@
         cursor: pointer;
         user-select: none;
         -webkit-user-select: none;
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.44s cubic-bezier(0.22, 1, 0.36, 1), transform 0.44s cubic-bezier(0.22, 1, 0.36, 1), filter 0.44s ease;
-      }
-      #muse-launch-splash.is-playing {
         opacity: 1;
-        pointer-events: auto;
+        transition: opacity 0.44s cubic-bezier(0.22, 1, 0.36, 1), transform 0.44s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      #muse-launch-splash:not(.is-playing) .muse-splash-character-stage {
+        opacity: 0;
       }
       #muse-launch-splash:not(.is-playing) * {
         animation: none !important;
@@ -84,6 +56,25 @@
         opacity: 0;
         transform: scale(1.02);
         pointer-events: none;
+      }
+      .muse-splash-wait-dot {
+        margin-top: 14px;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 2px solid rgba(18, 18, 18, 0.14);
+        border-top-color: #121212;
+        opacity: 0;
+        transform: scale(0.8);
+        transition: opacity 0.22s ease, transform 0.22s ease;
+      }
+      .muse-splash-wait-dot.visible {
+        opacity: 1;
+        transform: scale(1);
+        animation: museWaitSpin 0.72s linear infinite;
+      }
+      @keyframes museWaitSpin {
+        to { transform: rotate(360deg); }
       }
       .muse-splash-world {
         position: absolute;
@@ -467,12 +458,7 @@
     <!-- Background YouTube Audio Player Container with In-Viewport Layout to Prevent Offscreen Throttling -->
     <div id="melo-yt-container" style="position: fixed; width: 280px; height: 200px; left: 0; top: 0; pointer-events: none; opacity: 0.01; z-index: 0;"></div>
 
-    <!-- Crisp Instant Boot Cover while App & Splash Assets Settle -->
-    <div id="muse-boot-cover" aria-hidden="true">
-      <div class="muse-boot-spinner"></div>
-    </div>
-
-    <!-- Living MUSE Logo Character Splash (paused until app is 100% ready & idle) -->
+    <!-- Living MUSE Logo Character Splash (paused until initial frame settles) -->
     <div id="muse-launch-splash" aria-hidden="true">
       <div class="muse-splash-world">
         <div class="muse-splash-clouds-bg"></div>
@@ -618,12 +604,13 @@
       <div class="muse-splash-title-lockup">
         <div class="muse-splash-wordmark">MUSE<span class="muse-splash-dot"></span></div>
         <div class="muse-splash-sub">Elevate Every Moment With Sound</div>
+        <div class="muse-splash-wait-dot" id="muse-splash-wait-dot"></div>
       </div>
     </div>
 
     <!-- App Root -->
     <div id="app"></div>
 
-    <script type="module" src="./src/main.js"></script>
+    <script type="module" src="./src/boot.js"></script>
   </body>
 </html>

@@ -1574,107 +1574,22 @@ document.addEventListener('focusout', () => {
   }, 120);
 });
 
-let splashDismissTimer = null;
-let resolveSplashDone = null;
-if (typeof window !== 'undefined' && !window.__museSplashDonePromise) {
-  window.__museSplashDonePromise = new Promise((resolve) => {
-    resolveSplashDone = resolve;
-  });
-}
-
-function finishLaunchSplashGate() {
-  if (typeof resolveSplashDone === 'function') {
-    const fn = resolveSplashDone;
-    resolveSplashDone = null;
-    fn();
-  }
-}
-
-async function runCleanLaunchSplash(holdMs = 6150) {
-  const bootCover = document.getElementById('muse-boot-cover');
-  const splash = document.getElementById('muse-launch-splash');
-  if (!splash) {
-    bootCover?.remove();
-    finishLaunchSplashGate();
-    return;
-  }
-
-  const removeBootCover = () => {
-    if (!bootCover) return;
-    bootCover.classList.add('is-done');
-    setTimeout(() => {
-      try { bootCover.remove(); } catch {}
-    }, 240);
-  };
-
-  const decodeSplashImages = async () => {
-    const imgs = Array.from(splash.querySelectorAll('img'));
-    await Promise.allSettled(
-      imgs.map((img) => {
-        if (img.complete && img.naturalWidth > 0) {
-          return typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve();
-        }
-        return new Promise((res) => {
-          const done = () => {
-            if (typeof img.decode === 'function') {
-              img.decode().catch(() => {}).finally(res);
-            } else {
-              res();
-            }
-          };
-          img.addEventListener('load', done, { once: true });
-          img.addEventListener('error', res, { once: true });
-        });
-      })
-    );
-  };
-
-  const hideNativeSplash = async () => {
-    try {
-      await window.Capacitor?.Plugins?.SplashScreen?.hide?.({ fadeOutDuration: 150 });
-    } catch {}
-  };
-
-  // Let #app layout + splash PNG GPU decodes settle completely before starting frame 0 of choreography
-  await Promise.race([
-    Promise.allSettled([decodeSplashImages(), hideNativeSplash()]),
-    new Promise((res) => setTimeout(res, 900))
-  ]);
-  await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
-  await new Promise((res) => setTimeout(res, 90));
-
-  let settled = false;
-  const hideSplash = () => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(splashDismissTimer);
-    splash.classList.add('is-leaving');
-    finishLaunchSplashGate();
-    setTimeout(() => {
-      try { splash.remove(); } catch {}
-    }, 460);
-  };
-
-  splash.addEventListener('click', hideSplash, { once: true });
-
-  // Reveal living splash cleanly on a fresh frame with CSS animations starting from exact 0.00s
-  splash.classList.add('is-playing');
-  removeBootCover();
-  splashDismissTimer = setTimeout(hideSplash, holdMs);
-}
-
-// Resilient Application Bootstrap: Supports both deferred module execution & DOMContentLoaded
-function bootstrapApp() {
+// Resilient Application Bootstrap (invoked once the splash emblem has revealed via boot.js)
+export function bootstrapApp() {
   try {
     if (!window.__muse_app_initialized) {
       window.__muse_app_initialized = true;
       window.__muse_app = new App();
     }
-    runCleanLaunchSplash();
+    // Safety fallback if main.js is ever mounted directly without boot.js
+    if (!document.getElementById('muse-launch-splash') && typeof window.__museFinishSplashGate === 'function') {
+      window.__museFinishSplashGate();
+    }
   } catch (err) {
-    document.getElementById('muse-boot-cover')?.remove();
     document.getElementById('muse-launch-splash')?.remove();
-    finishLaunchSplashGate();
+    if (typeof window.__museFinishSplashGate === 'function') {
+      window.__museFinishSplashGate();
+    }
     console.error('Fatal initialization error:', err);
     const root = document.querySelector('#app');
     if (root && !root.innerHTML.trim()) {
@@ -1689,8 +1604,10 @@ function bootstrapApp() {
   }
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootstrapApp);
-} else {
-  bootstrapApp();
+if (!document.getElementById('muse-launch-splash')) {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrapApp);
+  } else {
+    bootstrapApp();
+  }
 }
