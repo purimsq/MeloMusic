@@ -30,6 +30,32 @@
         height: 100%;
         background-color: #EBEBE9 !important;
       }
+      #muse-boot-cover {
+        position: fixed;
+        inset: 0;
+        z-index: 100000;
+        background-color: #EBEBE9;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        opacity: 1;
+        transition: opacity 0.22s ease;
+      }
+      #muse-boot-cover.is-done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .muse-boot-spinner {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(18, 18, 18, 0.14);
+        border-top-color: #121212;
+        animation: museBootSpin 0.72s linear infinite;
+      }
+      @keyframes museBootSpin {
+        to { transform: rotate(360deg); }
+      }
       #muse-launch-splash {
         position: fixed;
         inset: 0;
@@ -43,12 +69,20 @@
         cursor: pointer;
         user-select: none;
         -webkit-user-select: none;
-        transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1), transform 0.48s cubic-bezier(0.22, 1, 0.36, 1), filter 0.48s ease;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.44s cubic-bezier(0.22, 1, 0.36, 1), transform 0.44s cubic-bezier(0.22, 1, 0.36, 1), filter 0.44s ease;
+      }
+      #muse-launch-splash.is-playing {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      #muse-launch-splash:not(.is-playing) * {
+        animation: none !important;
       }
       #muse-launch-splash.is-leaving {
         opacity: 0;
-        transform: scale(1.03);
-        filter: blur(4px);
+        transform: scale(1.02);
         pointer-events: none;
       }
       .muse-splash-world {
@@ -84,7 +118,7 @@
       .muse-splash-cloud {
         position: absolute;
         pointer-events: none;
-        filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.065));
+        will-change: transform;
         opacity: 0.94;
       }
       .muse-splash-cloud-body {
@@ -95,7 +129,7 @@
         height: 52%;
         border-radius: 60px;
         background: linear-gradient(180deg, #FFFFFF 0%, #F5F5F0 55%, #E3E3D8 100%);
-        box-shadow: inset 0 -3px 8px rgba(0, 0, 0, 0.04);
+        box-shadow: 0 12px 24px rgba(0, 0, 0, 0.055), inset 0 -3px 8px rgba(0, 0, 0, 0.04);
       }
       .muse-splash-cloud-puff {
         position: absolute;
@@ -433,7 +467,12 @@
     <!-- Background YouTube Audio Player Container with In-Viewport Layout to Prevent Offscreen Throttling -->
     <div id="melo-yt-container" style="position: fixed; width: 280px; height: 200px; left: 0; top: 0; pointer-events: none; opacity: 0.01; z-index: 0;"></div>
 
-    <!-- Living MUSE Logo Character Splash -->
+    <!-- Crisp Instant Boot Cover while App & Splash Assets Settle -->
+    <div id="muse-boot-cover" aria-hidden="true">
+      <div class="muse-boot-spinner"></div>
+    </div>
+
+    <!-- Living MUSE Logo Character Splash (paused until app is 100% ready & idle) -->
     <div id="muse-launch-splash" aria-hidden="true">
       <div class="muse-splash-world">
         <div class="muse-splash-clouds-bg"></div>
@@ -529,7 +568,7 @@
 
           <!-- Exact MUSE 3D Glossy Obsidian Logo Body + Expressive Animated Face -->
           <div class="muse-char-body-wrap">
-            <img class="muse-char-body-img" src="/icons/logo-character-body.png" alt="" />
+            <img class="muse-char-body-img" src="/icons/logo-character-body.png" alt="" decoding="async" fetchpriority="high" />
             <svg class="muse-char-face-svg" viewBox="0 0 162 162" xmlns="http://www.w3.org/2000/svg">
               <!-- Rosy cheeks -->
               <g class="muse-char-cheeks">
@@ -572,7 +611,7 @@
           </div>
 
           <!-- Real MUSE Emblem illuminates cleanly in the exact same position -->
-          <img class="muse-real-logo" src="/icons/logo-badge.png" alt="MUSE Logo" />
+          <img class="muse-real-logo" src="/icons/logo-badge-splash.png" alt="MUSE Logo" decoding="async" fetchpriority="high" />
         </div>
       </div>
 
@@ -581,9 +620,6 @@
         <div class="muse-splash-sub">Elevate Every Moment With Sound</div>
       </div>
     </div>
-    <script>
-      window.__museSplashStartedPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
-    </script>
 
     <!-- App Root -->
     <div id="app"></div>

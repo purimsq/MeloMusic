@@ -522,6 +522,10 @@ export function renderHomeView(container, {
     }
     try {
       const live = await homeFeedService.getHomeFeed(favoriteArtistIds, force, priorityArtists);
+      // Do not rebuild Home DOM behind the animated launch splash mid-choreography
+      if (typeof window !== 'undefined' && window.__museSplashDonePromise) {
+        await window.__museSplashDonePromise;
+      }
       homeFeed = live;
       isFeedLoading = false;
       if (activeMood === 'All' && container.querySelector('#view-home')) {

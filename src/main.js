@@ -319,9 +319,18 @@ class App {
       }
     });
 
+    // Track rendered home state so Firebase auth hydration doesn't pointlessly tear down Home mid-splash
+    let lastRenderedUid = Storage.getUserProfile()?.uid || '';
+    let lastRenderedFavKey = (Storage.getFavoriteArtists() || []).join(',');
+
     // Listen to Firebase Auth & live cloud artist updates
     authService.subscribe((user, profile) => {
+      const nextUid = user?.uid || profile?.uid || '';
+      const nextFavKey = (Storage.getFavoriteArtists() || []).join(',');
+
       if (this.currentView === 'onboarding' && !this.authModal?.isOpen?.() && (user || profile?.isLoggedIn)) {
+        lastRenderedUid = nextUid;
+        lastRenderedFavKey = nextFavKey;
         if (Storage.hasCompletedOnboarding()) {
           this.initHomeView();
           this.transitionToHome();
@@ -330,7 +339,13 @@ class App {
         }
         return;
       }
-      if (this.homeContainer && (this.currentView === 'home' || this.currentMainTab === 'home')) {
+      if (
+        this.homeContainer &&
+        (this.currentView === 'home' || this.currentMainTab === 'home') &&
+        (nextUid !== lastRenderedUid || nextFavKey !== lastRenderedFavKey)
+      ) {
+        lastRenderedUid = nextUid;
+        lastRenderedFavKey = nextFavKey;
         this.initHomeView();
       }
     });
@@ -875,9 +890,16 @@ class App {
     // Replace history root to home
     history.replaceState({ root: true, view: 'home', tab: 'home' }, '');
 
-    updateService.checkOnLaunch((foundState) => {
-      this.showToast(`New update available (v${foundState.version}) • Tap profile to update`);
-    });
+    const runLaunchUpdateCheck = () => {
+      updateService.checkOnLaunch((foundState) => {
+        this.showToast(`New update available (v${foundState.version}) • Tap profile to update`);
+      });
+    };
+    if (window.__museSplashDonePromise) {
+      window.__museSplashDonePromise.then(runLaunchUpdateCheck);
+    } else {
+      runLaunchUpdateCheck();
+    }
 
     document.querySelectorAll('.nav-tab-item').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === 'home');
@@ -1553,42 +1575,106 @@ document.addEventListener('focusout', () => {
 });
 
 let splashDismissTimer = null;
+let resolveSplashDone = null;
+if (typeof window !== 'undefined' && !window.__museSplashDonePromise) {
+  window.__museSplashDonePromise = new Promise((resolve) => {
+    resolveSplashDone = resolve;
+  });
+}
 
-function dismissLaunchSplash(targetTotalMs = 6200) {
+function finishLaunchSplashGate() {
+  if (typeof resolveSplashDone === 'function') {
+    const fn = resolveSplashDone;
+    resolveSplashDone = null;
+    fn();
+  }
+}
+
+async function runCleanLaunchSplash(holdMs = 6150) {
+  const bootCover = document.getElementById('muse-boot-cover');
   const splash = document.getElementById('muse-launch-splash');
-  if (!splash) return;
-  clearTimeout(splashDismissTimer);
-  const hideNow = () => {
+  if (!splash) {
+    bootCover?.remove();
+    finishLaunchSplashGate();
+    return;
+  }
+
+  const removeBootCover = () => {
+    if (!bootCover) return;
+    bootCover.classList.add('is-done');
+    setTimeout(() => {
+      try { bootCover.remove(); } catch {}
+    }, 240);
+  };
+
+  const decodeSplashImages = async () => {
+    const imgs = Array.from(splash.querySelectorAll('img'));
+    await Promise.allSettled(
+      imgs.map((img) => {
+        if (img.complete && img.naturalWidth > 0) {
+          return typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve();
+        }
+        return new Promise((res) => {
+          const done = () => {
+            if (typeof img.decode === 'function') {
+              img.decode().catch(() => {}).finally(res);
+            } else {
+              res();
+            }
+          };
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', res, { once: true });
+        });
+      })
+    );
+  };
+
+  const hideNativeSplash = async () => {
+    try {
+      await window.Capacitor?.Plugins?.SplashScreen?.hide?.({ fadeOutDuration: 150 });
+    } catch {}
+  };
+
+  // Let #app layout + splash PNG GPU decodes settle completely before starting frame 0 of choreography
+  await Promise.race([
+    Promise.allSettled([decodeSplashImages(), hideNativeSplash()]),
+    new Promise((res) => setTimeout(res, 900))
+  ]);
+  await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+  await new Promise((res) => setTimeout(res, 90));
+
+  let settled = false;
+  const hideSplash = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(splashDismissTimer);
     splash.classList.add('is-leaving');
+    finishLaunchSplashGate();
     setTimeout(() => {
       try { splash.remove(); } catch {}
-    }, 480);
+    }, 460);
   };
-  splash.addEventListener('click', () => {
-    clearTimeout(splashDismissTimer);
-    hideNow();
-  }, { once: true });
 
-  const startedAt = typeof window.__museSplashStartedPerf === 'number' ? window.__museSplashStartedPerf : 0;
-  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
-  const elapsed = Math.max(0, now - startedAt);
-  const remaining = Math.max(450, targetTotalMs - elapsed);
+  splash.addEventListener('click', hideSplash, { once: true });
 
-  requestAnimationFrame(() => {
-    splashDismissTimer = setTimeout(hideNow, remaining);
-  });
+  // Reveal living splash cleanly on a fresh frame with CSS animations starting from exact 0.00s
+  splash.classList.add('is-playing');
+  removeBootCover();
+  splashDismissTimer = setTimeout(hideSplash, holdMs);
 }
 
 // Resilient Application Bootstrap: Supports both deferred module execution & DOMContentLoaded
 function bootstrapApp() {
-  dismissLaunchSplash();
   try {
     if (!window.__muse_app_initialized) {
       window.__muse_app_initialized = true;
       window.__muse_app = new App();
     }
+    runCleanLaunchSplash();
   } catch (err) {
-    dismissLaunchSplash(800);
+    document.getElementById('muse-boot-cover')?.remove();
+    document.getElementById('muse-launch-splash')?.remove();
+    finishLaunchSplashGate();
     console.error('Fatal initialization error:', err);
     const root = document.querySelector('#app');
     if (root && !root.innerHTML.trim()) {
