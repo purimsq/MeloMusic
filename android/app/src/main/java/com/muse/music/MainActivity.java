@@ -45,6 +45,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
     public static final int REQUEST_STORAGE_PERMISSION = 102;
@@ -816,6 +818,153 @@ public class MainActivity extends BridgeActivity {
                 e.printStackTrace();
                 return false;
             }
+        }
+
+        private String fetchTextWithRedirects(String targetUrl) throws Exception {
+            HttpURLConnection conn = null;
+            try {
+                String currentUrl = targetUrl;
+                for (int hop = 0; hop < 6; hop++) {
+                    URL url = new URL(currentUrl);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(9000);
+                    conn.setReadTimeout(10000);
+                    conn.setRequestProperty("User-Agent", "MUSE-Android-Updater/1.0");
+                    conn.setRequestProperty("Accept", "application/atom+xml, text/html, application/xml, */*");
+
+                    int code = conn.getResponseCode();
+                    if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307
+                        || code == 308) {
+                        String location = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (location == null || location.isEmpty()) {
+                            throw new IllegalStateException("Redirect missing location");
+                        }
+                        currentUrl = new URL(url, location).toString();
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) {
+                        throw new IllegalStateException("HTTP " + code);
+                    }
+                    try (InputStream is = conn.getInputStream();
+                         BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        StringBuilder sb = new StringBuilder();
+                        char[] buf = new char[4096];
+                        int n;
+                        int total = 0;
+                        while ((n = reader.read(buf)) != -1) {
+                            sb.append(buf, 0, n);
+                            total += n;
+                            if (total >= 524288) break;
+                        }
+                        return sb.toString();
+                    }
+                }
+                throw new IllegalStateException("Too many redirects");
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
+            }
+        }
+
+        private int compareSemverParts(String a, String b) {
+            String[] ap = a.split("\\.");
+            String[] bp = b.split("\\.");
+            int max = Math.max(ap.length, bp.length);
+            for (int i = 0; i < max; i++) {
+                int av = 0;
+                int bv = 0;
+                try { if (i < ap.length) av = Integer.parseInt(ap[i]); } catch (Exception ignored) {}
+                try { if (i < bp.length) bv = Integer.parseInt(bp[i]); } catch (Exception ignored) {}
+                if (av != bv) return Integer.compare(av, bv);
+            }
+            return 0;
+        }
+
+        @JavascriptInterface
+        public void checkLatestReleaseNative(final String requestId, final String ownerRepo) {
+            final String repo = (ownerRepo != null && ownerRepo.contains("/")) ? ownerRepo.trim() : "purimsq/MeloMusic";
+            new Thread(() -> {
+                try {
+                    String atomUrl = "https://github.com/" + repo + "/releases.atom";
+                    String atomXml = fetchTextWithRedirects(atomUrl);
+
+                    // Match Android release tags like /releases/tag/android-v1.0.5 (skip desktop v1.0.4 tags)
+                    Pattern tagPattern = Pattern.compile("/releases/tag/((?:android-|mobile-)v(\\d+\\.\\d+\\.\\d+))\"");
+                    Matcher tagMatcher = tagPattern.matcher(atomXml);
+
+                    String bestTag = "";
+                    String bestVer = "";
+                    while (tagMatcher.find()) {
+                        String fullTag = tagMatcher.group(1);
+                        String semver = tagMatcher.group(2);
+                        if (fullTag != null && semver != null) {
+                            String lower = fullTag.toLowerCase();
+                            if (lower.contains("beta") || lower.contains("alpha") || lower.contains("rc")) continue;
+                            if (bestVer.isEmpty() || compareSemverParts(semver, bestVer) > 0) {
+                                bestTag = fullTag;
+                                bestVer = semver;
+                            }
+                        }
+                    }
+
+                    JSONObject ev = new JSONObject();
+                    ev.put("type", "release-check");
+                    ev.put("requestId", requestId != null ? requestId : "");
+                    ev.put("ok", true);
+
+                    if (!bestTag.isEmpty() && !bestVer.isEmpty()) {
+                        String htmlUrl = "https://github.com/" + repo + "/releases/tag/" + bestTag;
+                        String assetsUrl = "https://github.com/" + repo + "/releases/expanded_assets/" + bestTag;
+                        String assetsHtml = fetchTextWithRedirects(assetsUrl);
+
+                        Pattern apkPattern = Pattern.compile("href=\"([^\"]*?/releases/download/" + Pattern.quote(bestTag) + "/[^\"<>]+\\.apk)\"");
+                        Matcher apkMatcher = apkPattern.matcher(assetsHtml);
+                        String fallbackApk = "";
+                        String preferredApk = "";
+                        while (apkMatcher.find()) {
+                            String relPath = apkMatcher.group(1);
+                            if (relPath == null) continue;
+                            String fullUrl = relPath.startsWith("http") ? relPath : ("https://github.com" + relPath);
+                            if (fallbackApk.isEmpty()) fallbackApk = fullUrl;
+                            if (fullUrl.toLowerCase().matches(".*muse.*android.*\\.apk$")) {
+                                preferredApk = fullUrl;
+                                if (fullUrl.toLowerCase().contains("-v" + bestVer.toLowerCase())) {
+                                    break;
+                                }
+                            }
+                        }
+
+                        String downloadUrl = !preferredApk.isEmpty() ? preferredApk : fallbackApk;
+                        ev.put("tagName", bestTag);
+                        ev.put("version", bestVer);
+                        ev.put("htmlUrl", htmlUrl);
+                        ev.put("downloadUrl", !downloadUrl.isEmpty() ? downloadUrl : htmlUrl);
+                        ev.put("isDirectApk", !downloadUrl.isEmpty());
+                    } else {
+                        ev.put("tagName", "");
+                        ev.put("version", "");
+                        ev.put("isDirectApk", false);
+                    }
+
+                    MainActivity.dispatchUpdateEvent(ev);
+                } catch (Exception e) {
+                    try {
+                        JSONObject ev = new JSONObject();
+                        ev.put("type", "release-check");
+                        ev.put("requestId", requestId != null ? requestId : "");
+                        ev.put("ok", false);
+                        ev.put("error", e.getMessage() != null ? e.getMessage() : "Release check failed");
+                        MainActivity.dispatchUpdateEvent(ev);
+                    } catch (Exception ignored) {}
+                }
+            }).start();
         }
 
         @JavascriptInterface

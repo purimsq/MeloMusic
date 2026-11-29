@@ -7,7 +7,7 @@ const SESSION_CHECK_KEY = 'muse_mobile_update_checked_session';
 
 class UpdateService {
   constructor() {
-    this.currentVersion = String(pkg?.version || '1.0.5').replace(/^v/, '').trim();
+    this.currentVersion = String(pkg?.version || '1.0.6').replace(/^v/, '').trim();
     this.status = 'idle'; // 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'verifying' | 'ready' | 'permission-required' | 'error'
     this.latestVersion = null;
     this.releaseNotes = '';
@@ -20,6 +20,7 @@ class UpdateService {
     this.downloadWatchdog = null;
     this.resetStatusTimeout = null;
     this.listeners = new Set();
+    this._pendingReleaseChecks = new Map();
 
     // Sync exact installed Android APK versionName if running inside Capacitor native bridge
     if (typeof window !== 'undefined' && window.AndroidMusicBridge && typeof window.AndroidMusicBridge.getAppVersion === 'function') {
@@ -81,6 +82,13 @@ class UpdateService {
         this.status = 'permission-required';
       }
       this.notify();
+    } else if (detail.type === 'release-check') {
+      const reqId = String(detail.requestId || '');
+      const resolver = this._pendingReleaseChecks.get(reqId);
+      if (resolver) {
+        this._pendingReleaseChecks.delete(reqId);
+        resolver(detail);
+      }
     } else if (detail.type === 'error') {
       if (this.downloadWatchdog) {
         clearTimeout(this.downloadWatchdog);
@@ -147,13 +155,46 @@ class UpdateService {
 
     try {
       if (sessionStorage.getItem(SESSION_CHECK_KEY)) return;
-      sessionStorage.setItem(SESSION_CHECK_KEY, 'true');
     } catch (e) {}
 
     const found = await this.checkForUpdates(false);
+    if (this.status !== 'check-error') {
+      try {
+        sessionStorage.setItem(SESSION_CHECK_KEY, 'true');
+      } catch (e) {}
+    }
     if (found && typeof onFoundCallback === 'function') {
       onFoundCallback(this.getState());
     }
+  }
+
+  _checkViaNativeBridge() {
+    const bridge = typeof window !== 'undefined' ? window.AndroidMusicBridge : null;
+    if (!bridge || typeof bridge.checkLatestReleaseNative !== 'function') {
+      return Promise.resolve({ ok: false });
+    }
+    return new Promise((resolve) => {
+      const requestId = `rel_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const timer = setTimeout(() => {
+        if (this._pendingReleaseChecks.has(requestId)) {
+          this._pendingReleaseChecks.delete(requestId);
+          resolve({ ok: false, error: 'Timeout' });
+        }
+      }, 12000);
+
+      this._pendingReleaseChecks.set(requestId, (detail) => {
+        clearTimeout(timer);
+        resolve(detail || { ok: false });
+      });
+
+      try {
+        bridge.checkLatestReleaseNative(requestId, GITHUB_REPO);
+      } catch (e) {
+        clearTimeout(timer);
+        this._pendingReleaseChecks.delete(requestId);
+        resolve({ ok: false });
+      }
+    });
   }
 
   _pickApkAsset(assets) {
@@ -192,6 +233,7 @@ class UpdateService {
     const minDelayPromise = new Promise((resolve) => setTimeout(resolve, 1100));
 
     let foundNewer = false;
+    let checkSucceeded = false;
     let remoteVer = null;
     let releaseBody = '';
     let downloadUrl = null;
@@ -202,10 +244,34 @@ class UpdateService {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
       try {
-        // Fetch recent releases so Desktop-only (.exe) releases don't clobber Mobile (.apk) updates
+        const isNativeAndroid = typeof window !== 'undefined' && !!window.AndroidMusicBridge;
+
+        // Primary on Android: native rate-limit-free check via releases.atom + expanded_assets
+        if (isNativeAndroid && typeof window.AndroidMusicBridge.checkLatestReleaseNative === 'function') {
+          const nativeRes = await this._checkViaNativeBridge();
+          if (nativeRes && nativeRes.ok) {
+            if (!nativeRes.version) {
+              checkSucceeded = true;
+              return;
+            }
+            if (nativeRes.isDirectApk && nativeRes.downloadUrl) {
+              checkSucceeded = true;
+              const cleanVer = String(nativeRes.version).replace(/^(?:android-|mobile-)?v/i, '').trim();
+              htmlUrl = nativeRes.htmlUrl || htmlUrl;
+              downloadUrl = nativeRes.downloadUrl;
+              isDirectApk = true;
+              if (cleanVer && this.isNewer(cleanVer, this.currentVersion)) {
+                foundNewer = true;
+                remoteVer = cleanVer;
+              }
+              return;
+            }
+          }
+        }
+
+        // Secondary / Web PWA: GitHub REST API (with strict ok tracking so 403 rate limits don't masquerade as up-to-date)
         let matchedRelease = null;
         let apkAsset = null;
-        const isNativeAndroid = typeof window !== 'undefined' && !!window.AndroidMusicBridge;
 
         const listRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=15`, {
           headers: { Accept: 'application/vnd.github.v3+json' },
@@ -214,6 +280,7 @@ class UpdateService {
         });
 
         if (listRes.ok) {
+          checkSucceeded = true;
           const releases = await listRes.json();
           if (Array.isArray(releases)) {
             for (const rel of releases) {
@@ -240,6 +307,7 @@ class UpdateService {
             ...(controller ? { signal: controller.signal } : {})
           });
           if (latestRes.ok) {
+            checkSucceeded = true;
             const rel = await latestRes.json();
             const asset = this._pickApkAsset(rel?.assets);
             if (asset || !isNativeAndroid) {
@@ -279,6 +347,20 @@ class UpdateService {
     if (foundNewer && remoteVer) {
       this.setUpdateAvailable(remoteVer, releaseBody, downloadUrl, isDirectApk, htmlUrl);
       return true;
+    }
+
+    if (!checkSucceeded) {
+      this.hasUpdate = false;
+      this.status = 'check-error';
+      this.notify();
+
+      this.resetStatusTimeout = setTimeout(() => {
+        if (this.status === 'check-error') {
+          this.status = 'idle';
+          this.notify();
+        }
+      }, 3000);
+      return false;
     }
 
     this.hasUpdate = false;

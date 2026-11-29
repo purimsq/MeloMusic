@@ -88,6 +88,144 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
     `;
   }
 
+  function getUpdateRowCopy(info) {
+    const busy = info.status === 'checking' || info.status === 'downloading' || info.status === 'verifying';
+    const ver = escapeHtml(info.currentVersion || '1.0.6');
+    const nextVer = escapeHtml(info.version || '');
+    const title =
+      info.status === 'checking' ? 'Checking for updates...' :
+      info.status === 'up-to-date' ? `You're up to date (v${ver})` :
+      info.status === 'check-error' ? 'Could not reach update server' :
+      info.status === 'downloading' ? `Downloading update ${escapeHtml(info.progress)}%` :
+      info.status === 'verifying' ? 'Verifying APK package...' :
+      info.status === 'ready' ? `Tap to Install (v${nextVer})` :
+      info.status === 'permission-required' ? `Allow Installs & Tap (v${nextVer})` :
+      info.status === 'error' ? 'Download interrupted · Tap to retry' :
+      info.hasUpdate ? `Update Available (v${nextVer})` :
+      'Check for Updates';
+    const sub =
+      info.status === 'downloading' ? 'Streaming APK update from GitHub Releases...' :
+      info.status === 'verifying' ? 'Validating package signature & integrity...' :
+      info.status === 'ready' ? 'Downloaded & verified · ready to install' :
+      info.status === 'permission-required' ? 'Enable "Install unknown apps" then tap here' :
+      info.status === 'check-error' ? 'Tap to retry · GitHub Releases' :
+      info.hasUpdate ? `Tap to download & install MUSE v${nextVer}` :
+      `Installed v${ver} · GitHub Releases`;
+    return { title, sub, isBusy: busy };
+  }
+
+  function updateHeroSyncDOM() {
+    const btn = container.querySelector('#btn-prof-hero-sync');
+    if (!btn) return;
+    const profile = Storage.getUserProfile() || {};
+    const isLoggedIn = !!(profile.isLoggedIn || authService.currentUser);
+    const isRealCloudAccount = isLoggedIn && !profile.isGuest;
+    const isBusy = syncPhase === 'checking' || syncPhase === 'syncing';
+
+    btn.className = `profile-hero-sync-btn ${syncPhase !== 'idle' ? `is-${syncPhase}` : ''} ${!isRealCloudAccount ? 'is-local' : ''}`.trim();
+    btn.disabled = isBusy;
+
+    const iconWrap = btn.querySelector('.profile-hero-sync-icon');
+    if (iconWrap) {
+      iconWrap.classList.toggle('is-spinning', isBusy);
+      const targetIcon = syncPhase === 'done' ? 'check' : 'sync';
+      if (iconWrap.dataset.icon !== targetIcon) {
+        iconWrap.dataset.icon = targetIcon;
+        iconWrap.innerHTML = targetIcon === 'check' ? Icons.check(14) : Icons.sync(14);
+      }
+    }
+
+    const textEl = btn.querySelector('.profile-hero-sync-text');
+    if (textEl) {
+      textEl.textContent = syncPhase === 'checking' ? 'Checking...' : syncPhase === 'syncing' ? 'Syncing...' : syncPhase === 'done' ? syncDoneLabel : 'Sync';
+    }
+  }
+
+  function updateCountsDOM() {
+    const favArtists = Storage.getFavoriteArtists();
+    const likedSongs = Storage.getLikedSongs();
+    const recentCount = Storage.getRecentHistory().length;
+
+    const favSub = container.querySelector('#btn-prof-manage-artists .page-row-sub');
+    if (favSub) favSub.textContent = `${favArtists.length} selected · Tune Home picks & mixes`;
+
+    const likedSub = container.querySelector('#btn-prof-liked-songs .page-row-sub');
+    if (likedSub) likedSub.textContent = `${likedSongs.length} ${likedSongs.length === 1 ? 'track' : 'tracks'} synced`;
+
+    const recentSub = container.querySelector('#btn-prof-recent-history .page-row-sub');
+    if (recentSub) recentSub.textContent = `${recentCount} of 34 tracks synced`;
+  }
+
+  function updateCheckRowDOM() {
+    const row = container.querySelector('#btn-prof-check-update');
+    if (!row) return;
+    const { title, sub, isBusy } = getUpdateRowCopy(updateInfo);
+
+    row.classList.toggle('has-update-pending', !!updateInfo.hasUpdate);
+    row.disabled = isBusy;
+
+    const iconBox = row.querySelector('.page-row-icon');
+    if (iconBox) {
+      iconBox.classList.toggle('update-tint', !!updateInfo.hasUpdate);
+      iconBox.classList.toggle('sync-tint', !updateInfo.hasUpdate);
+    }
+
+    const iconWrap = row.querySelector('.update-row-icon');
+    if (iconWrap) {
+      iconWrap.classList.toggle('is-spinning', isBusy);
+      const targetIcon = updateInfo.status === 'ready' ? 'download' : 'sync';
+      if (iconWrap.dataset.icon !== targetIcon) {
+        iconWrap.dataset.icon = targetIcon;
+        iconWrap.innerHTML = targetIcon === 'download' ? Icons.download(18) : Icons.sync(18);
+      }
+    }
+
+    const titleEl = row.querySelector('.page-row-title');
+    if (titleEl) titleEl.innerHTML = title;
+
+    const subEl = row.querySelector('.page-row-sub');
+    if (subEl) subEl.innerHTML = sub;
+
+    const textCol = row.querySelector('.page-row-text');
+    let progressTrack = row.querySelector('.update-row-progress-track');
+    const showProgress = updateInfo.status === 'downloading' || updateInfo.status === 'verifying';
+    if (showProgress) {
+      if (!progressTrack && textCol) {
+        progressTrack = document.createElement('div');
+        progressTrack.className = 'update-row-progress-track';
+        progressTrack.innerHTML = '<div class="update-row-progress-fill" style="width: 0%;"></div>';
+        textCol.appendChild(progressTrack);
+      }
+      const fillEl = progressTrack?.querySelector('.update-row-progress-fill');
+      if (fillEl) fillEl.style.width = `${updateInfo.progress}%`;
+    } else if (progressTrack) {
+      progressTrack.remove();
+    }
+
+    const tailEl = row.querySelector('#prof-update-tail');
+    if (tailEl) {
+      tailEl.outerHTML = updateInfo.hasUpdate
+        ? '<span id="prof-update-tail" class="green-pulse-indicator" title="Update ready"></span>'
+        : `<span id="prof-update-tail" class="page-row-chevron">${Icons.shareArrow(16)}</span>`;
+    }
+
+    const avatarRing = container.querySelector('.profile-avatar-ring-wrap');
+    if (avatarRing) {
+      let heroDot = avatarRing.querySelector('#prof-hero-update-dot');
+      if (updateInfo.hasUpdate) {
+        if (!heroDot) {
+          heroDot = document.createElement('span');
+          heroDot.id = 'prof-hero-update-dot';
+          heroDot.className = 'profile-update-badge-dot hero-avatar-dot';
+          avatarRing.appendChild(heroDot);
+        }
+        heroDot.title = `Update available (v${updateInfo.version})`;
+      } else if (heroDot) {
+        heroDot.remove();
+      }
+    }
+  }
+
   function render() {
     if (isProfileLoading) {
       container.innerHTML = renderSkeletonHtml();
@@ -108,24 +246,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
     const likedSongs = Storage.getLikedSongs();
     const recentCount = Storage.getRecentHistory().length;
     const isOnline = networkService.isOnline;
-    const isUpdateBusy = updateInfo.status === 'checking' || updateInfo.status === 'downloading' || updateInfo.status === 'verifying';
-    const updateTitle =
-      updateInfo.status === 'checking' ? 'Checking for updates...' :
-      updateInfo.status === 'up-to-date' ? `You're up to date (v${escapeHtml(updateInfo.currentVersion || '1.0.5')})` :
-      updateInfo.status === 'downloading' ? `Downloading update ${escapeHtml(updateInfo.progress)}%` :
-      updateInfo.status === 'verifying' ? 'Verifying APK package...' :
-      updateInfo.status === 'ready' ? `Tap to Install (v${escapeHtml(updateInfo.version)})` :
-      updateInfo.status === 'permission-required' ? `Allow Installs & Tap (v${escapeHtml(updateInfo.version)})` :
-      updateInfo.status === 'error' ? 'Download interrupted · Tap to retry' :
-      updateInfo.hasUpdate ? `Update Available (v${escapeHtml(updateInfo.version)})` :
-      'Check for Updates';
-    const updateSub =
-      updateInfo.status === 'downloading' ? 'Streaming APK update from GitHub Releases...' :
-      updateInfo.status === 'verifying' ? 'Validating package signature & integrity...' :
-      updateInfo.status === 'ready' ? 'Downloaded & verified · ready to install' :
-      updateInfo.status === 'permission-required' ? 'Enable "Install unknown apps" then tap here' :
-      updateInfo.hasUpdate ? `Tap to download & install MUSE v${escapeHtml(updateInfo.version)}` :
-      `Installed v${escapeHtml(updateInfo.currentVersion || '1.0.5')} · GitHub Releases`;
+    const { title: updateTitle, sub: updateSub, isBusy: isUpdateBusy } = getUpdateRowCopy(updateInfo);
 
     container.innerHTML = `
       <div class="view view-profile active" id="view-profile">
@@ -150,7 +271,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
                   ${profile.photoURL ? `<img src="${escapeHtml(profile.photoURL)}" alt="${escapeHtml(profile.name || '')}" />` : `<span>${initials}</span>`}
                 </div>
                 <span class="profile-avatar-status-dot ${isOnline ? 'online' : 'offline'}" title="${isOnline ? 'Connected' : 'Offline'}"></span>
-                ${updateInfo.hasUpdate ? `<span class="profile-update-badge-dot hero-avatar-dot" title="Update available (v${escapeHtml(updateInfo.version)})"></span>` : ''}
+                ${updateInfo.hasUpdate ? `<span id="prof-hero-update-dot" class="profile-update-badge-dot hero-avatar-dot" title="Update available (v${escapeHtml(updateInfo.version)})"></span>` : ''}
               </div>
 
               <div class="profile-hero-meta">
@@ -161,7 +282,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
                     ${isRealCloudAccount ? Icons.check(11) : Icons.disc(11)}
                     ${isRealCloudAccount ? 'Cloud Backup Active' : profile.isGuest ? 'Guest Session' : 'Local Only'}
                   </span>
-                  <span class="status-pill-inline version-pill">v${escapeHtml(updateInfo.currentVersion || '1.0.5')}</span>
+                  <span class="status-pill-inline version-pill">v${escapeHtml(updateInfo.currentVersion || '1.0.6')}</span>
                 </div>
               </div>
 
@@ -172,7 +293,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
                 title="Check & sync local data with cloud"
                 ${(syncPhase === 'checking' || syncPhase === 'syncing') ? 'disabled' : ''}
               >
-                <span class="profile-hero-sync-icon ${syncPhase === 'checking' || syncPhase === 'syncing' ? 'is-spinning' : ''}">
+                <span class="profile-hero-sync-icon ${syncPhase === 'checking' || syncPhase === 'syncing' ? 'is-spinning' : ''}" data-icon="${syncPhase === 'done' ? 'check' : 'sync'}">
                   ${syncPhase === 'done' ? Icons.check(14) : Icons.sync(14)}
                 </span>
                 <span class="profile-hero-sync-text">
@@ -253,7 +374,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
               ${isUpdateBusy ? 'disabled' : ''}
             >
               <div class="page-row-icon ${updateInfo.hasUpdate ? 'update-tint' : 'sync-tint'}">
-                <span class="update-row-icon ${isUpdateBusy ? 'is-spinning' : ''}">
+                <span class="update-row-icon ${isUpdateBusy ? 'is-spinning' : ''}" data-icon="${updateInfo.status === 'ready' ? 'download' : 'sync'}">
                   ${updateInfo.status === 'ready' ? Icons.download(18) : Icons.sync(18)}
                 </span>
               </div>
@@ -266,20 +387,8 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
                   </div>
                 ` : ''}
               </div>
-              ${updateInfo.hasUpdate ? `<span class="green-pulse-indicator" title="Update ready"></span>` : `<span class="page-row-chevron">${Icons.shareArrow(16)}</span>`}
+              ${updateInfo.hasUpdate ? `<span id="prof-update-tail" class="green-pulse-indicator" title="Update ready"></span>` : `<span id="prof-update-tail" class="page-row-chevron">${Icons.shareArrow(16)}</span>`}
             </button>
-
-            ${isRealCloudAccount ? `
-              <button type="button" class="page-list-row" id="btn-prof-sync-now" ${(syncPhase === 'checking' || syncPhase === 'syncing') ? 'disabled' : ''}>
-                <div class="page-row-icon sync-tint">
-                  ${(syncPhase === 'checking' || syncPhase === 'syncing') ? `<div class="melo-mini-spinner"></div>` : Icons.sync(18)}
-                </div>
-                <div class="page-row-text">
-                  <span class="page-row-title">${syncPhase === 'checking' ? 'Checking Local vs Cloud...' : syncPhase === 'syncing' ? 'Syncing with Cloud...' : syncPhase === 'done' ? syncDoneLabel : 'Sync Library Now'}</span>
-                  <span class="page-row-sub">Compares local cache &amp; syncs across your devices</span>
-                </div>
-              </button>
-            ` : ''}
 
             ${isLoggedIn ? `
               <button type="button" class="page-list-row danger" id="btn-prof-logout">
@@ -393,12 +502,12 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
 
       clearTimeout(syncResetTimer);
       syncPhase = 'checking';
-      render();
+      updateHeroSyncDOM();
 
       const result = await Storage.checkAndSyncWithCloud({
         onPhase: (nextPhase) => {
           syncPhase = nextPhase;
-          if (container.querySelector('#view-profile')) render();
+          if (container.querySelector('#view-profile')) updateHeroSyncDOM();
         }
       });
 
@@ -409,6 +518,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
       } else if (result.status === 'synced') {
         syncPhase = 'done';
         syncDoneLabel = 'Synced';
+        updateCountsDOM();
         emitToast(result.direction === 'download'
           ? 'Updated local library from cloud'
           : 'Synced local changes to cloud');
@@ -423,17 +533,16 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
         emitToast('Could not complete cloud sync. Try again.', false);
       }
 
-      render();
+      updateHeroSyncDOM();
       if (syncPhase === 'done') {
         syncResetTimer = setTimeout(() => {
           syncPhase = 'idle';
-          if (!isProfileLoading && container.querySelector('#view-profile')) render();
+          if (!isProfileLoading && container.querySelector('#view-profile')) updateHeroSyncDOM();
         }, 2500);
       }
     };
 
     container.querySelector('#btn-prof-hero-sync')?.addEventListener('click', handleCheckAndSync);
-    container.querySelector('#btn-prof-sync-now')?.addEventListener('click', handleCheckAndSync);
 
     container.querySelector('#btn-prof-check-update')?.addEventListener('click', () => {
       if (updateInfo.status === 'checking' || updateInfo.status === 'downloading' || updateInfo.status === 'verifying') {
@@ -467,11 +576,13 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
         const st = updateService.getState();
         if (hasNew) {
           emitToast(`New update available (v${st.version})`);
+        } else if (st.status === 'check-error') {
+          emitToast('Could not check for updates · Try again later', false);
         } else {
           emitToast(`MUSE is up to date (v${st.currentVersion})`);
         }
       }).catch(() => {
-        emitToast(`MUSE is up to date (v${updateInfo.currentVersion || '1.0.5'})`);
+        emitToast('Could not check for updates · Try again later', false);
       });
     });
 
@@ -496,7 +607,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
 
   const onDataChanged = () => {
     if (!isProfileLoading && container.querySelector('#view-profile')) {
-      render();
+      updateCountsDOM();
     }
   };
   const unsubscribeUpdate = updateService.subscribe((next) => {
@@ -504,7 +615,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
     updateInfo = next;
     if (isProfileLoading || !container.querySelector('#view-profile')) return;
 
-    // Fast in-place progress update during active download so avatar/scroll/layout never jitter
+    // Fast in-place progress update during active download
     if (next.status === 'downloading' && prevStatus === 'downloading') {
       const row = container.querySelector('#btn-prof-check-update');
       const titleEl = row?.querySelector('.page-row-title');
@@ -515,7 +626,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
         return;
       }
     }
-    render();
+    updateCheckRowDOM();
   });
   window.addEventListener('melo-liked-changed', onDataChanged);
   window.addEventListener('melo-artists-changed', onDataChanged);
