@@ -3,6 +3,59 @@
 import { auth, db } from './firebase.js';
 import { doc, setDoc } from 'firebase/firestore';
 
+const DEVICE_ID_KEY = 'muse_pc_device_id';
+const PENDING_CLOUD_SYNC_KEY = 'muse_pc_pending_cloud_sync';
+
+export function getOrCreateDesktopDeviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_KEY);
+    if (!id) {
+      id = `pc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return `pc-${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+
+export function sanitizeForFirestore(val) {
+  if (val === undefined || typeof val === 'function') return undefined;
+  if (val === null || typeof val !== 'object') return val;
+  if (typeof Blob !== 'undefined' && val instanceof Blob) return null;
+  if (Array.isArray(val)) {
+    return val.map(sanitizeForFirestore).filter((v) => v !== undefined);
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    const clean = sanitizeForFirestore(v);
+    if (clean !== undefined) out[k] = clean;
+  }
+  return out;
+}
+
+function normalizeDesktopTrack(t) {
+  if (!t || typeof t !== 'object') return t;
+  const rawVid = t.videoId || t.youtubeId ||
+    (typeof t.id === 'string' && t.id.startsWith('yt-') ? t.id.slice(3) : '');
+  const cleanVid = rawVid ? String(rawVid).trim() : null;
+  const dur = Number(t.duration) || 0;
+  const mins = Math.floor(dur / 60);
+  const secs = Math.floor(dur % 60);
+  return {
+    ...t,
+    id: t.id || (cleanVid ? `yt-${cleanVid}` : `trk-${Date.now()}`),
+    videoId: cleanVid || t.videoId || null,
+    youtubeId: cleanVid || t.youtubeId || null,
+    title: t.title || '',
+    artist: t.artist || '',
+    album: t.album || '',
+    duration: dur,
+    durationFormatted: t.durationFormatted || (dur > 0 ? `${mins}:${secs < 10 ? '0' : ''}${secs}` : '3:30'),
+    cover: t.cover || ''
+  };
+}
+
 const STORAGE_KEYS = {
   LIKED: 'melo_desktop_liked_songs',
   PLAYLISTS: 'melo_desktop_playlists',
@@ -15,6 +68,7 @@ class PlayerStore {
   constructor() {
     this.subscribers = new Set();
     this.cloudSyncTimer = null;
+    this.hydratedCloudUid = null;
     this.likedSongs = this.load(STORAGE_KEYS.LIKED, []);
     this.playlists = this.load(STORAGE_KEYS.PLAYLISTS, [
       {
@@ -134,74 +188,233 @@ class PlayerStore {
     return { isLiked, message };
   }
 
-  // Cloud restoration methods (invoked on login / session sync)
+  // Cloud hydration guards & non-destructive merge helpers
+  setCloudHydratedUid(uid) {
+    this.hydratedCloudUid = uid || null;
+  }
+
+  isCloudHydratedFor(uid) {
+    return Boolean(uid) && this.hydratedCloudUid === uid;
+  }
+
+  clearSessionForAccountSwitch() {
+    if (this.cloudSyncTimer) {
+      clearTimeout(this.cloudSyncTimer);
+      this.cloudSyncTimer = null;
+    }
+    this.hydratedCloudUid = null;
+    this.likedSongs = [];
+    this.playlists = [];
+    this.recentActivity = [];
+    try {
+      localStorage.removeItem(STORAGE_KEYS.LIKED);
+      localStorage.removeItem(STORAGE_KEYS.PLAYLISTS);
+      localStorage.removeItem(STORAGE_KEYS.RECENT);
+      localStorage.removeItem(PENDING_CLOUD_SYNC_KEY);
+    } catch {}
+    this.notify('likedChange', { count: 0 });
+    this.notify('playlistsChange', { playlists: [] });
+    this.notify('recentChange', { recentActivity: [] });
+  }
+
+  _isSameTrackIdentity(a, b) {
+    if (!a || !b) return false;
+    if (a.id && b.id && String(a.id) === String(b.id)) return true;
+    const vidA = String(a.videoId || a.youtubeId || (typeof a.id === 'string' && a.id.startsWith('yt-') ? a.id.slice(3) : '') || '').trim();
+    const vidB = String(b.videoId || b.youtubeId || (typeof b.id === 'string' && b.id.startsWith('yt-') ? b.id.slice(3) : '') || '').trim();
+    if (vidA && vidB && vidA === vidB) return true;
+    const tA = (a.title || '').trim().toLowerCase();
+    const tB = (b.title || '').trim().toLowerCase();
+    const artA = (a.artist || '').trim().toLowerCase();
+    const artB = (b.artist || '').trim().toLowerCase();
+    return Boolean(tA && tB && tA === tB && artA && artB && (artA.includes(artB) || artB.includes(artA)));
+  }
+
   setLikedSongsFromCloud(tracks) {
     if (!Array.isArray(tracks)) return;
-    this.likedSongs = tracks;
-    this.save(STORAGE_KEYS.LIKED, tracks);
-    this.notify('likedChange', { count: tracks.length });
+    this.isApplyingCloudUpdate = true;
+    try {
+      const normalized = tracks.map(normalizeDesktopTrack).filter(Boolean);
+      this.likedSongs = normalized;
+      this.save(STORAGE_KEYS.LIKED, normalized);
+      this.notify('likedChange', { count: normalized.length });
+    } finally {
+      this.isApplyingCloudUpdate = false;
+    }
+  }
+
+  mergeLikedSongsFromCloud(cloudTracks) {
+    if (!Array.isArray(cloudTracks)) return false;
+    this.isApplyingCloudUpdate = true;
+    let hasLocalOnly = false;
+    try {
+      const merged = cloudTracks.map(normalizeDesktopTrack).filter(Boolean);
+      for (const localTrack of this.likedSongs || []) {
+        const normLocal = normalizeDesktopTrack(localTrack);
+        if (normLocal && !merged.some((c) => this._isSameTrackIdentity(c, normLocal))) {
+          merged.push(normLocal);
+          hasLocalOnly = true;
+        }
+      }
+      this.likedSongs = merged;
+      this.save(STORAGE_KEYS.LIKED, merged);
+      this.notify('likedChange', { count: merged.length });
+    } finally {
+      this.isApplyingCloudUpdate = false;
+    }
+    return hasLocalOnly;
   }
 
   setPlaylistsFromCloud(playlists) {
     if (!Array.isArray(playlists)) return;
-    this.playlists = playlists;
-    this.save(STORAGE_KEYS.PLAYLISTS, playlists);
-    this.notify('playlistsChange', { playlists });
+    this.isApplyingCloudUpdate = true;
+    try {
+      const normalized = playlists
+        .filter((pl) => pl && typeof pl === 'object')
+        .map((pl, idx) => ({
+          ...pl,
+          id: pl.id || `pl-cloud-${idx}`,
+          title: pl.title || 'Untitled Playlist',
+          description: typeof pl.description === 'string' ? pl.description : '',
+          tracks: Array.isArray(pl.tracks) ? pl.tracks.map(normalizeDesktopTrack).filter(Boolean) : []
+        }));
+      this.playlists = normalized;
+      this.save(STORAGE_KEYS.PLAYLISTS, normalized);
+      this.notify('playlistsChange', { playlists: normalized });
+    } finally {
+      this.isApplyingCloudUpdate = false;
+    }
+  }
+
+  mergePlaylistsFromCloud(cloudPlaylists) {
+    if (!Array.isArray(cloudPlaylists)) return false;
+    this.isApplyingCloudUpdate = true;
+    let hasLocalOnly = false;
+    try {
+      const STARTER_IDS = new Set(['pl-favorites', 'pl-focus', 'playlist-favorites']);
+      const normalizedCloud = cloudPlaylists
+        .filter((pl) => pl && typeof pl === 'object')
+        .map((pl, idx) => ({
+          ...pl,
+          id: pl.id || `pl-cloud-${idx}`,
+          title: pl.title || 'Untitled Playlist',
+          description: typeof pl.description === 'string' ? pl.description : '',
+          tracks: Array.isArray(pl.tracks) ? pl.tracks.map(normalizeDesktopTrack).filter(Boolean) : []
+        }));
+
+      const merged = normalizedCloud.map((pl) => ({ ...pl, tracks: [...pl.tracks] }));
+      for (const localPl of this.playlists || []) {
+        if (!localPl || typeof localPl !== 'object') continue;
+        const localTracks = Array.isArray(localPl.tracks) ? localPl.tracks.map(normalizeDesktopTrack).filter(Boolean) : [];
+        const isEmptyStarter = STARTER_IDS.has(localPl.id) && localTracks.length === 0;
+        if (isEmptyStarter) continue;
+
+        const target = merged.find((c) => c.id === localPl.id);
+        if (target) {
+          for (const lt of localTracks) {
+            if (!target.tracks.some((ct) => this._isSameTrackIdentity(ct, lt))) {
+              target.tracks.push(lt);
+              hasLocalOnly = true;
+            }
+          }
+          if (!target.cover && localPl.cover) target.cover = localPl.cover;
+        } else {
+          merged.push({
+            ...localPl,
+            tracks: localTracks
+          });
+          hasLocalOnly = true;
+        }
+      }
+
+      this.playlists = merged;
+      this.save(STORAGE_KEYS.PLAYLISTS, merged);
+      this.notify('playlistsChange', { playlists: merged });
+    } finally {
+      this.isApplyingCloudUpdate = false;
+    }
+    return hasLocalOnly;
   }
 
   setRecentActivityFromCloud(recent) {
     if (!Array.isArray(recent)) return;
-    const capped = recent.slice(0, 34);
-    this.recentActivity = capped;
-    this.save(STORAGE_KEYS.RECENT, capped);
-    this.notify('recentChange', { recentActivity: capped });
+    this.isApplyingCloudUpdate = true;
+    try {
+      const capped = recent.slice(0, 34).map(normalizeDesktopTrack).filter(Boolean);
+      this.recentActivity = capped;
+      this.save(STORAGE_KEYS.RECENT, capped);
+      this.notify('recentChange', { recentActivity: capped });
+    } finally {
+      this.isApplyingCloudUpdate = false;
+    }
   }
 
   scheduleCloudSync() {
+    if (this.isApplyingCloudUpdate) return;
     if (this.cloudSyncTimer) clearTimeout(this.cloudSyncTimer);
     this.cloudSyncTimer = setTimeout(() => {
       this.syncToCloud();
-    }, 400);
+    }, 350);
+  }
+
+  async flushPendingCloudSync() {
+    const uid = auth?.currentUser?.uid;
+    if (!this.isCloudHydratedFor(uid)) return;
+    try {
+      if (localStorage.getItem(PENDING_CLOUD_SYNC_KEY) === '1') {
+        await this.syncToCloud();
+      }
+    } catch {}
   }
 
   async syncToCloud() {
+    if (this.isApplyingCloudUpdate) return false;
+    const user = auth?.currentUser;
+    if (!user || !db) {
+      try { localStorage.setItem(PENDING_CLOUD_SYNC_KEY, '1'); } catch {}
+      return false;
+    }
+    if (!this.isCloudHydratedFor(user.uid)) {
+      return false;
+    }
     try {
-      const user = auth?.currentUser;
-      if (!user || !db) return;
       const userRef = doc(db, 'users', user.uid);
+      const serializeTrack = (t, extra = {}) => {
+        const norm = normalizeDesktopTrack(t);
+        return sanitizeForFirestore({
+          id: norm.id,
+          videoId: norm.videoId || norm.id,
+          youtubeId: norm.youtubeId || norm.videoId || null,
+          title: norm.title || '',
+          artist: norm.artist || '',
+          album: norm.album || '',
+          duration: norm.duration || 0,
+          durationFormatted: norm.durationFormatted || '3:30',
+          cover: norm.cover || '',
+          ...extra
+        });
+      };
       await setDoc(
         userRef,
-        {
-          likedSongs: this.likedSongs.map((t) => ({
-            id: t.id,
-            videoId: t.videoId || t.id,
-            title: t.title || '',
-            artist: t.artist || '',
-            album: t.album || '',
-            duration: t.duration || 0,
-            durationFormatted: t.durationFormatted || '3:30',
-            cover: t.cover || '',
-            likedAt: t.likedAt || Date.now()
+        sanitizeForFirestore({
+          likedSongs: this.likedSongs.map((t) => serializeTrack(t, { likedAt: t.likedAt || Date.now() })),
+          playlists: this.playlists.map((pl) => ({
+            ...pl,
+            tracks: Array.isArray(pl?.tracks) ? pl.tracks.map((t) => serializeTrack(t)) : []
           })),
-          playlists: this.playlists,
           // FIFO: Persist strictly the latest 34 tracks to prevent database bloating
-          recentActivity: this.recentActivity.slice(0, 34).map((t) => ({
-            id: t.id,
-            videoId: t.videoId || t.id,
-            title: t.title || '',
-            artist: t.artist || '',
-            album: t.album || '',
-            duration: t.duration || 0,
-            durationFormatted: t.durationFormatted || '3:30',
-            cover: t.cover || '',
-            playedAt: t.playedAt || Date.now()
-          })),
+          recentActivity: this.recentActivity.slice(0, 34).map((t) => serializeTrack(t, { playedAt: t.playedAt || Date.now() })),
+          lastUpdatedByDeviceId: getOrCreateDesktopDeviceId(),
           updatedAt: Date.now()
-        },
+        }),
         { merge: true }
       );
+      try { localStorage.removeItem(PENDING_CLOUD_SYNC_KEY); } catch {}
+      return true;
     } catch (e) {
       console.warn('playerStore cloud sync notice:', e);
+      try { localStorage.setItem(PENDING_CLOUD_SYNC_KEY, '1'); } catch {}
+      return false;
     }
   }
 

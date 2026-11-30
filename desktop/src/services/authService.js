@@ -8,10 +8,12 @@ import {
   onAuthStateChanged,
   updateProfile
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { resolveApiUrl } from '../config/api.js';
 import { networkService } from './networkService.js';
-import { playerStore } from './playerStore.js';
+import { playerStore, getOrCreateDesktopDeviceId, sanitizeForFirestore } from './playerStore.js';
+
+const MAX_CONCURRENT_DEVICES = 5; // Supports at least 3+ simultaneous devices per account
 
 const STORAGE_KEYS = {
   USER_PROFILE: 'muse_pc_user_profile',
@@ -24,8 +26,120 @@ class AuthService {
     this.userProfile = this.getUserProfile();
     this.pendingOtp = null; // { email, password, name, code, timestamp }
     this.listeners = new Set();
+    this.unsubscribeCloudDoc = null;
+    this.activeCloudUid = null;
+    this._syncInFlight = new Map();
 
     this.initSessionListener();
+  }
+
+  _buildActiveDevicesMap(existingMap = {}) {
+    const deviceId = getOrCreateDesktopDeviceId();
+    const now = Date.now();
+    const cleaned = {};
+    const entries = Object.entries(existingMap && typeof existingMap === 'object' ? existingMap : {})
+      .filter(([, meta]) => meta && (now - (meta.lastActiveAt || 0) < 30 * 24 * 60 * 60 * 1000))
+      .sort((a, b) => (b[1]?.lastActiveAt || 0) - (a[1]?.lastActiveAt || 0))
+      .slice(0, MAX_CONCURRENT_DEVICES - 1);
+
+    for (const [k, v] of entries) {
+      if (k !== deviceId) cleaned[k] = v;
+    }
+    cleaned[deviceId] = {
+      deviceId,
+      platform: 'desktop',
+      label: 'Desktop App',
+      lastActiveAt: now
+    };
+    return cleaned;
+  }
+
+  _applyCloudDocument(user, data) {
+    if (!data || !user) return null;
+    const providerId = user.providerData?.[0]?.providerId || 'password';
+    const fallbackName = user.displayName || (user.email ? user.email.split('@')[0] : 'Music Lover');
+    const artists = (Array.isArray(data.favoriteArtists) && data.favoriteArtists.length > 0)
+      ? data.favoriteArtists
+      : this.getFavoriteArtists();
+
+    const profile = {
+      uid: user.uid,
+      name: data.name || user.displayName || fallbackName,
+      email: user.email || data.email,
+      photoURL: data.photoURL || user.photoURL || null,
+      isLoggedIn: true,
+      provider: providerId,
+      favoriteArtists: artists,
+      createdAt: data.createdAt || Date.now(),
+      lastLogin: Date.now()
+    };
+
+    if (Array.isArray(data.favoriteArtists) && data.favoriteArtists.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.FAVORITE_ARTISTS, JSON.stringify(data.favoriteArtists));
+    }
+
+    const wasHydrated = playerStore.isCloudHydratedFor(user.uid);
+    let mergedLocalExtras = false;
+
+    if (Array.isArray(data.likedSongs)) {
+      if (!wasHydrated) {
+        mergedLocalExtras = playerStore.mergeLikedSongsFromCloud(data.likedSongs) || mergedLocalExtras;
+      } else {
+        playerStore.setLikedSongsFromCloud(data.likedSongs);
+      }
+    }
+    if (Array.isArray(data.playlists)) {
+      if (!wasHydrated) {
+        mergedLocalExtras = playerStore.mergePlaylistsFromCloud(data.playlists) || mergedLocalExtras;
+      } else {
+        playerStore.setPlaylistsFromCloud(data.playlists);
+      }
+    }
+    if (Array.isArray(data.recentActivity)) {
+      playerStore.setRecentActivityFromCloud(data.recentActivity);
+    }
+
+    playerStore.setCloudHydratedUid(user.uid);
+    if (mergedLocalExtras) {
+      playerStore.scheduleCloudSync();
+    }
+
+    this.userProfile = profile;
+    this.setUserProfile(profile);
+    return profile;
+  }
+
+  stopCloudRealtimeSync() {
+    if (typeof this.unsubscribeCloudDoc === 'function') {
+      try { this.unsubscribeCloudDoc(); } catch (e) {}
+    }
+    this.unsubscribeCloudDoc = null;
+    this.activeCloudUid = null;
+  }
+
+  startCloudRealtimeSync(user) {
+    if (!user || !user.uid || !db) return;
+    if (this.activeCloudUid === user.uid && this.unsubscribeCloudDoc) return;
+
+    this.stopCloudRealtimeSync();
+    this.activeCloudUid = user.uid;
+    const myDeviceId = getOrCreateDesktopDeviceId();
+    const userRef = doc(db, 'users', user.uid);
+
+    this.unsubscribeCloudDoc = onSnapshot(userRef, (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (!data) return;
+      if (data.lastUpdatedByDeviceId && data.lastUpdatedByDeviceId === myDeviceId && playerStore.isCloudHydratedFor(user.uid)) {
+        return;
+      }
+      const profile = this._applyCloudDocument(user, data);
+      if (profile) {
+        this.notifyListeners(profile);
+      }
+    }, (err) => {
+      console.warn('Desktop Firestore realtime listener notice:', err?.code || err?.message);
+    });
   }
 
   /**
@@ -42,9 +156,11 @@ class AuthService {
           this.currentUser = user;
           const profile = await this.syncUserProfile(user);
           this.userProfile = profile;
+          this.startCloudRealtimeSync(user);
           this.notifyListeners(profile);
         } else {
           this.currentUser = null;
+          this.stopCloudRealtimeSync();
           // Session remains permanently active locally until the user explicitly clicks Sign Out or uninstalls the app.
           // Do not wipe this.userProfile or localStorage on startup when Firebase is initializing or user is null.
         }
@@ -115,7 +231,11 @@ class AuthService {
       const activeUser = this.currentUser || auth?.currentUser;
       if (activeUser && db) {
         const userRef = doc(db, 'users', activeUser.uid);
-        setDoc(userRef, { favoriteArtists: artists, updatedAt: Date.now() }, { merge: true }).catch((err) => {
+        setDoc(userRef, {
+          favoriteArtists: artists,
+          lastUpdatedByDeviceId: getOrCreateDesktopDeviceId(),
+          updatedAt: Date.now()
+        }, { merge: true }).catch((err) => {
           console.warn('Firestore favoriteArtists sync error:', err);
         });
       }
@@ -129,91 +249,88 @@ class AuthService {
    */
   async syncUserProfile(user) {
     if (!user || !user.uid) return null;
+    const existingSync = this._syncInFlight?.get(user.uid);
+    if (existingSync) return existingSync;
 
     const providerId = user.providerData?.[0]?.providerId || 'password';
     const fallbackName = user.displayName || (user.email ? user.email.split('@')[0] : 'Music Lover');
 
-    try {
-      if (db) {
-        const userRef = doc(db, 'users', user.uid);
-        const snapshot = await getDoc(userRef);
-
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          const artists = (Array.isArray(data.favoriteArtists) && data.favoriteArtists.length > 0)
-            ? data.favoriteArtists
-            : this.getFavoriteArtists();
-
-          const profile = {
-            uid: user.uid,
-            name: data.name || user.displayName || fallbackName,
-            email: user.email,
-            photoURL: data.photoURL || user.photoURL || null,
-            isLoggedIn: true,
-            provider: providerId,
-            favoriteArtists: artists,
-            createdAt: data.createdAt || Date.now(),
-            lastLogin: Date.now()
-          };
-
-          // Synchronize favorite artists in local storage for instantaneous startup
-          if (Array.isArray(data.favoriteArtists) && data.favoriteArtists.length > 0) {
-            localStorage.setItem(STORAGE_KEYS.FAVORITE_ARTISTS, JSON.stringify(data.favoriteArtists));
-          }
-
-          // Restore song metadata from Firestore into playerStore
-          if (Array.isArray(data.likedSongs)) {
-            playerStore.setLikedSongsFromCloud(data.likedSongs);
-          }
-          if (Array.isArray(data.playlists) && data.playlists.length > 0) {
-            playerStore.setPlaylistsFromCloud(data.playlists);
-          }
-          if (Array.isArray(data.recentActivity) && data.recentActivity.length > 0) {
-            playerStore.setRecentActivityFromCloud(data.recentActivity);
-          }
-
-          // Update lastLogin timestamp in Firestore
-          await setDoc(userRef, { lastLogin: Date.now(), photoURL: profile.photoURL }, { merge: true });
-          this.setUserProfile(profile);
-          return profile;
-        } else {
-          // New User Document in Firestore
-          const newProfile = {
-            uid: user.uid,
-            name: user.displayName || fallbackName,
-            email: user.email,
-            photoURL: user.photoURL || null,
-            isLoggedIn: true,
-            provider: providerId,
-            favoriteArtists: this.getFavoriteArtists(),
-            likedSongs: playerStore.getLikedSongs(),
-            playlists: playerStore.getPlaylists(),
-            recentActivity: playerStore.getRecentActivity(),
-            createdAt: Date.now(),
-            lastLogin: Date.now()
-          };
-          await setDoc(userRef, newProfile);
-          this.setUserProfile(newProfile);
-          return newProfile;
-        }
+    const runSync = async () => {
+      // Prevent leaking previous user's local library when switching accounts directly
+      const prevUid = this.getUserProfile()?.uid || '';
+      if (prevUid && prevUid !== user.uid && !prevUid.startsWith('guest_')) {
+        playerStore.clearSessionForAccountSwitch();
       }
-    } catch (err) {
-      console.warn('Firestore profile sync notice (using local session):', err);
-    }
 
-    const fallbackProfile = {
-      uid: user.uid,
-      name: user.displayName || fallbackName,
-      email: user.email,
-      photoURL: user.photoURL || null,
-      isLoggedIn: true,
-      provider: providerId,
-      favoriteArtists: this.getFavoriteArtists(),
-      createdAt: Date.now(),
-      lastLogin: Date.now()
+      try {
+        if (db) {
+          const userRef = doc(db, 'users', user.uid);
+          const snapshot = await getDoc(userRef);
+
+          if (snapshot.exists()) {
+            const data = snapshot.data();
+            const profile = this._applyCloudDocument(user, data);
+            const activeDevices = this._buildActiveDevicesMap(data.activeDevices);
+
+            // Update lastLogin timestamp & active device slot in Firestore
+            await setDoc(userRef, sanitizeForFirestore({
+              lastLogin: Date.now(),
+              photoURL: profile.photoURL,
+              activeDevices
+            }), { merge: true }).catch(() => {});
+            this.startCloudRealtimeSync(user);
+            await playerStore.flushPendingCloudSync().catch(() => {});
+            return profile;
+          } else {
+            // New User Document in Firestore
+            const activeDevices = this._buildActiveDevicesMap({});
+            const newProfile = sanitizeForFirestore({
+              uid: user.uid,
+              name: user.displayName || fallbackName,
+              email: user.email,
+              photoURL: user.photoURL || null,
+              isLoggedIn: true,
+              provider: providerId,
+              favoriteArtists: this.getFavoriteArtists(),
+              likedSongs: playerStore.getLikedSongs(),
+              playlists: playerStore.getPlaylists(),
+              recentActivity: playerStore.getRecentActivity(),
+              activeDevices,
+              lastUpdatedByDeviceId: getOrCreateDesktopDeviceId(),
+              createdAt: Date.now(),
+              lastLogin: Date.now()
+            });
+            await setDoc(userRef, newProfile);
+            playerStore.setCloudHydratedUid(user.uid);
+            this.setUserProfile(newProfile);
+            this.startCloudRealtimeSync(user);
+            return newProfile;
+          }
+        }
+      } catch (err) {
+        console.warn('Firestore profile sync notice (using local session):', err);
+      } finally {
+        this._syncInFlight?.delete(user.uid);
+      }
+
+      const fallbackProfile = {
+        uid: user.uid,
+        name: user.displayName || fallbackName,
+        email: user.email,
+        photoURL: user.photoURL || null,
+        isLoggedIn: true,
+        provider: providerId,
+        favoriteArtists: this.getFavoriteArtists(),
+        createdAt: Date.now(),
+        lastLogin: Date.now()
+      };
+      this.setUserProfile(fallbackProfile);
+      return fallbackProfile;
     };
-    this.setUserProfile(fallbackProfile);
-    return fallbackProfile;
+
+    const promise = runSync();
+    this._syncInFlight?.set(user.uid, promise);
+    return promise;
   }
 
   /**
@@ -249,7 +366,30 @@ class AuthService {
         customErr.code = 'popup-blocked';
         throw customErr;
       }
-      if (err.code === 'auth/unauthorized-domain') {
+      if (err.code === 'auth/unauthorized-domain' || err.code === 'auth/popup-blocked' || err.code === 'auth/operation-not-supported-in-this-environment') {
+        if (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.openGoogleLogin === 'function') {
+          try {
+            const res = await window.electronAPI.openGoogleLogin();
+            if (res && res.success) {
+              const profile = {
+                uid: `google-${Date.now()}`,
+                name: res.name || 'Google User',
+                email: res.email || 'user@gmail.com',
+                avatar: res.avatar || null,
+                isLoggedIn: true,
+                authProvider: 'google',
+                lastLoginAt: new Date().toISOString()
+              };
+              this.userProfile = profile;
+              this.saveStoredProfile(profile);
+              this.notifyListeners(profile);
+              return profile;
+            }
+          } catch (e) {
+            console.warn('Native Google login fallback error:', e);
+          }
+        }
+
         const domain = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
         const customErr = new Error(`Firebase Auth: '${domain}' is pending domain authorization in Firebase Console. You can continue instantly using Email Sign-Up or Guest Mode below.`);
         customErr.code = 'unauthorized-domain';
@@ -427,12 +567,51 @@ class AuthService {
     return guestProfile;
   }
 
+  async sendWelcomeEmail(artists = []) {
+    const storedProfile = this.getUserProfile();
+    const activeProfile = this.userProfile || storedProfile;
+    const email = (this.currentUser?.email || activeProfile?.email || '').trim().toLowerCase();
+    const name = this.currentUser?.displayName || activeProfile?.name || 'Music Lover';
+    if (!email || activeProfile?.isGuest || email.endsWith('@muse.local')) return false;
+
+    const sentKey = `muse_pc_welcome_sent_${email}`;
+    try {
+      if (localStorage.getItem(sentKey) === '1') return true;
+    } catch (e) {}
+
+    try {
+      const res = await fetch(resolveApiUrl('/api/send-welcome'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, name, artists })
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${res.status}`);
+      }
+      try { localStorage.setItem(sentKey, '1'); } catch (e) {}
+      return true;
+    } catch (err) {
+      console.warn('Desktop welcome email dispatch error:', err);
+      return false;
+    }
+  }
+
   async signOut() {
+    const uid = this.currentUser?.uid || this.userProfile?.uid;
+    if (!this.userProfile?.isGuest && playerStore.isCloudHydratedFor(uid)) {
+      try {
+        await playerStore.syncToCloud();
+      } catch {}
+    }
+    this.stopCloudRealtimeSync();
     try {
       if (auth) await signOut(auth);
     } catch (e) {}
+    this.currentUser = null;
     this.userProfile = null;
     this.setUserProfile(null);
+    playerStore.clearSessionForAccountSwitch();
     this.notifyListeners(null);
   }
 }
