@@ -433,6 +433,7 @@ class App {
         this.miniPlayer.classList.add('mini-enter-smooth');
       }
     } else {
+      this.miniPlayer.classList.remove('mini-enter-smooth');
       this.miniPlayer.classList.add('hidden');
     }
   }
@@ -540,9 +541,9 @@ class App {
         this.closeProfileView(false);
         audioEngine.clearPlaybackState();
         this.closePlayer();
+        this.navigateTo('onboarding', false);
         this.syncMiniPlayerVisibility(false);
         this.showToast('Signed out');
-        this.navigateTo('onboarding', false);
       }
     });
 
@@ -1479,17 +1480,19 @@ class App {
           this.playerContainer.style.display = 'none';
           document.querySelector('#view-player')?.classList.remove('active');
           
-          // Re-display mini player and bottom nav if on home/search/library or any sub-page
+          // Re-display mini player and bottom nav only when not on auth/onboarding routes
+          const isAuthOrSetup = ['onboarding', 'artist-select', 'setup-loading'].includes(this.currentView);
           const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen;
-          if (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay) {
+          if (!isAuthOrSetup && (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay)) {
             this.syncMiniPlayerVisibility(false);
             this.bottomNav.style.display = 'flex';
           }
         }
       }, 440);
     } else {
+      const isAuthOrSetup = ['onboarding', 'artist-select', 'setup-loading'].includes(this.currentView);
       const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen;
-      if (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay) {
+      if (!isAuthOrSetup && (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay)) {
         this.syncMiniPlayerVisibility(false);
         this.bottomNav.style.display = 'flex';
       }
@@ -1542,24 +1545,84 @@ window.addEventListener('unhandledrejection', (event) => {
   event.preventDefault();
 });
 
-// Keep bottom modal inputs comfortably visible above the overlay keyboard (including fallback on older Android ROMs)
+// Keep bottom modal inputs & views comfortably above the keyboard without double-subtracting viewport shrinkage
 let imeFocusScrollTimer = null;
+let imeSettleTimer = null;
+let androidImeRawPx = Math.max(0, Number(window.__musePendingImeRaw) || 0);
+const getLayoutViewportHeight = () => Math.max(
+  document.querySelector('.device-frame')?.clientHeight || 0,
+  document.documentElement.clientHeight || 0,
+  window.innerHeight || 0
+);
+let baselineViewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+let baselineViewportHeight = getLayoutViewportHeight();
+
+function isEditableFocusedInModal() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return false;
+  if (!active.closest?.('.auth-modal-card, .playlist-popup-card')) return false;
+  return active.matches('input, textarea, select, [contenteditable="true"]');
+}
+
+function syncImeMetrics() {
+  const rootStyle = document.documentElement.style;
+  const curW = window.innerWidth || document.documentElement.clientWidth || baselineViewportWidth;
+  const curLayoutH = getLayoutViewportHeight();
+
+  if (Math.abs(curW - baselineViewportWidth) > 40) {
+    baselineViewportWidth = curW;
+    baselineViewportHeight = curLayoutH;
+  }
+
+  const vv = window.visualViewport;
+  const vvHeightWithOffset = vv ? (vv.height + vv.offsetTop) : curLayoutH;
+  const vvShrankPx = Math.max(0, Math.round(baselineViewportHeight - vvHeightWithOffset));
+  const layoutShrankPx = Math.max(0, Math.round(baselineViewportHeight - curLayoutH));
+
+  // Refresh baseline upward when keyboard is not active
+  if (androidImeRawPx <= 0 && !isEditableFocusedInModal() && vvShrankPx <= 40) {
+    baselineViewportHeight = Math.max(baselineViewportHeight, curLayoutH);
+  }
+
+  // Only count the portion of keyboard height not already subtracted from 100dvh / layout height
+  let effectiveImePx = 0;
+  if (androidImeRawPx > 0) {
+    effectiveImePx = Math.max(0, Math.round(androidImeRawPx - layoutShrankPx));
+  } else if (layoutShrankPx <= 60 && vvShrankPx > 40) {
+    effectiveImePx = vvShrankPx;
+  }
+
+  rootStyle.setProperty('--android-ime-bottom', `${effectiveImePx}px`);
+
+  // Legacy ROM fallback only when touch device has focused modal input AND neither insets nor viewport resized
+  const isTouchEnv = Boolean(window.AndroidMusicBridge) || Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+  const needsFallback = isTouchEnv && isEditableFocusedInModal() && androidImeRawPx <= 0 && layoutShrankPx <= 40 && vvShrankPx <= 40;
+  rootStyle.setProperty('--ime-fallback', needsFallback ? '28dvh' : '0px');
+}
+
+window.__museSyncImeInset = (rawPx) => {
+  androidImeRawPx = Math.max(0, Number(rawPx) || 0);
+  syncImeMetrics();
+  requestAnimationFrame(syncImeMetrics);
+  clearTimeout(imeSettleTimer);
+  imeSettleTimer = setTimeout(syncImeMetrics, 90);
+};
+
+window.addEventListener('resize', syncImeMetrics, { passive: true });
+window.visualViewport?.addEventListener('resize', syncImeMetrics, { passive: true });
+syncImeMetrics();
+
 document.addEventListener('focusin', (e) => {
   const target = e.target;
   if (!(target instanceof HTMLElement)) return;
   const modalCard = target.closest('.auth-modal-card, .playlist-popup-card');
   if (!modalCard) {
-    document.documentElement.style.setProperty('--ime-fallback', '0px');
+    syncImeMetrics();
     return;
   }
   clearTimeout(imeFocusScrollTimer);
   imeFocusScrollTimer = setTimeout(() => {
-    const imeRaw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--android-ime-bottom')) || 0;
-    if (imeRaw <= 0) {
-      document.documentElement.style.setProperty('--ime-fallback', '34dvh');
-    } else {
-      document.documentElement.style.setProperty('--ime-fallback', '0px');
-    }
+    syncImeMetrics();
     try { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {}
   }, 180);
 });
@@ -1567,10 +1630,7 @@ document.addEventListener('focusin', (e) => {
 document.addEventListener('focusout', () => {
   clearTimeout(imeFocusScrollTimer);
   imeFocusScrollTimer = setTimeout(() => {
-    const active = document.activeElement;
-    if (!active || !active.closest?.('.auth-modal-card, .playlist-popup-card')) {
-      document.documentElement.style.setProperty('--ime-fallback', '0px');
-    }
+    syncImeMetrics();
   }, 120);
 });
 

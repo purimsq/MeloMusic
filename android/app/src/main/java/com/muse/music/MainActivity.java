@@ -152,17 +152,19 @@ public class MainActivity extends BridgeActivity {
                 // Forward native system bar + IME keyboard insets as CSS variables so edge-to-edge UI never resizes or clips
                 ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
                     Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+                    Insets topInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
                     Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
                     float density = getResources().getDisplayMetrics().density;
                     if (density <= 0) density = 1f;
-                    final int topPx = Math.round(sysBars.top / density);
+                    final int topPx = Math.round(topInsets.top / density);
                     final int bottomPx = Math.round(sysBars.bottom / density);
                     final int imeBottomPx = Math.max(0, Math.round((ime.bottom - sysBars.bottom) / density));
                     v.post(() -> {
                         try {
                             String js = "document.documentElement.style.setProperty('--android-safe-top','" + topPx + "px');" +
                                         "document.documentElement.style.setProperty('--android-safe-bottom','" + bottomPx + "px');" +
-                                        "document.documentElement.style.setProperty('--android-ime-bottom','" + imeBottomPx + "px');";
+                                        "if(window.__museSyncImeInset){window.__museSyncImeInset(" + imeBottomPx + ");}" +
+                                        "else{window.__musePendingImeRaw=" + imeBottomPx + ";}";
                             webView.evaluateJavascript(js, null);
                         } catch (Exception ignored) {}
                     });

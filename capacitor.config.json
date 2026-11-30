@@ -11,6 +11,9 @@
     "backgroundColor": "#EBEBE9"
   },
   "plugins": {
+    "SystemBars": {
+      "insetsHandling": "disable"
+    },
     "SplashScreen": {
       "launchShowDuration": 0,
       "launchFadeOutDuration": 150,

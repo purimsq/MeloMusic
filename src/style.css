@@ -3253,6 +3253,8 @@ html, body {
 }
 
 .mini-player-bar.hidden {
+  animation: none;
+  display: none;
   transform: translateY(140%);
   opacity: 0;
   pointer-events: none;
@@ -3554,7 +3556,7 @@ html, body {
   contain: layout style;
   transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
   padding-bottom: max(var(--safe-bottom), 24px);
-  max-height: calc(88dvh - var(--ime-bottom, 0px));
+  max-height: min(88dvh, calc(100dvh - var(--ime-bottom, 0px) - max(var(--safe-top), 20px)));
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -3729,11 +3731,11 @@ html, body {
 }
 
 .playlist-add-modal-card.is-ready-phase {
-  max-height: calc(68dvh - var(--ime-bottom, 0px)) !important;
+  max-height: min(68dvh, calc(96dvh - var(--ime-bottom, 0px) - max(var(--safe-top), 20px))) !important;
 }
 
 .playlist-add-modal-card.is-ready-phase .modal-scrollable-list {
-  max-height: calc(44dvh - (0.55 * var(--ime-bottom, 0px)));
+  max-height: min(44dvh, calc(66dvh - var(--ime-bottom, 0px) - max(var(--safe-top), 20px)));
 }
 
 .playlist-add-modal-card .auth-modal-header {
@@ -4599,7 +4601,7 @@ body:has(.playlist-popup-backdrop.open) #floating-bottom-nav,
 
 /* Save Queue Bottom Sheet */
 .save-queue-sheet-card.is-ready-phase {
-  max-height: calc(76dvh - var(--ime-bottom, 0px)) !important;
+  max-height: min(76dvh, calc(96dvh - var(--ime-bottom, 0px) - max(var(--safe-top), 20px))) !important;
 }
 
 .save-queue-sub {
@@ -5324,6 +5326,9 @@ body:has(.playlist-popup-backdrop.open) #floating-bottom-nav,
   width: 90%;
   max-width: 360px;
   padding: 24px 22px;
+  max-height: calc(100dvh - var(--ime-bottom, 0px) - max(var(--safe-top), 24px) - 24px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
   border: 1.5px solid var(--border-subtle);
   display: flex;
@@ -5335,7 +5340,7 @@ body:has(.playlist-popup-backdrop.open) #floating-bottom-nav,
 }
 
 .playlist-popup-backdrop.open .playlist-popup-card {
-  transform: translate3d(0, calc(-0.45 * var(--ime-bottom, 0px)), 0) scale(1);
+  transform: translate3d(0, calc(-0.48 * var(--ime-bottom, 0px)), 0) scale(1);
 }
 
 .playlist-popup-header {
@@ -6339,7 +6344,7 @@ body:has(.playlist-popup-backdrop.open) #floating-bottom-nav,
 }
 
 .manage-artists-card {
-  max-height: calc(84dvh - var(--ime-bottom, 0px));
+  max-height: min(84dvh, calc(98dvh - var(--ime-bottom, 0px) - max(var(--safe-top), 20px)));
 }
 
 .sheet-loader-float {
@@ -6403,7 +6408,7 @@ body:has(.playlist-popup-backdrop.open) #floating-bottom-nav,
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: calc(82dvh - var(--ime-bottom, 0px));
+  max-height: min(82dvh, calc(96dvh - var(--ime-bottom, 0px) - max(var(--safe-top), 20px)));
   opacity: 1;
   transform: none;
   pointer-events: auto;
@@ -8896,10 +8901,15 @@ body:has(.playlist-popup-backdrop.open) #floating-bottom-nav,
   box-sizing: border-box;
 }
 
-.muse-sheet-card,
-.playlist-popup-card {
+.muse-sheet-card {
   width: 100%;
   max-width: 560px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.playlist-popup-card {
+  width: min(90%, 400px);
   margin-left: auto;
   margin-right: auto;
 }
