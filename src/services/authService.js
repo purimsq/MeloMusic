@@ -25,6 +25,7 @@ class AuthService {
     this.authListeners = [];
     this.unsubscribeCloudDoc = null;
     this.activeCloudUid = null;
+    this._syncInFlight = new Map();
 
     this.init();
   }
@@ -174,6 +175,7 @@ class AuthService {
 
     this.userProfile = profile;
     this._persistLocalAuthSession(profile);
+    Storage.setCloudHydratedUid(user.uid);
     return profile;
   }
 
@@ -198,8 +200,8 @@ class AuthService {
       if (!snap.exists()) return;
       const data = snap.data();
       if (!data) return;
-      // Ignore our own write echoing back from Firestore
-      if (data.lastUpdatedByDeviceId && data.lastUpdatedByDeviceId === myDeviceId) {
+      // Ignore our own write echoing back from Firestore unless local storage hasn't hydrated this UID yet
+      if (data.lastUpdatedByDeviceId && data.lastUpdatedByDeviceId === myDeviceId && Storage.isCloudHydratedFor(user.uid)) {
         return;
       }
       this._applyCloudDocument(user, data);
@@ -243,65 +245,83 @@ class AuthService {
    */
   async syncUserProfile(user) {
     if (!user || !user.uid) return null;
-    try {
-      if (!db) throw new Error('Firestore not initialized');
-      const userRef = doc(db, 'users', user.uid);
-      const snapshot = await getDoc(userRef);
+    const existingSync = this._syncInFlight?.get(user.uid);
+    if (existingSync) return existingSync;
 
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        const profile = this._applyCloudDocument(user, data);
-        const activeDevices = this._buildActiveDevicesMap(data.activeDevices);
+    const runSync = async () => {
+      // Isolate per-account local data when switching directly between different signed-in accounts
+      const prevUid = Storage.getUserProfile()?.uid || '';
+      if (prevUid && prevUid !== user.uid && !prevUid.startsWith('guest_')) {
+        Storage.clearSession();
+      }
 
-        await setDoc(userRef, {
-          lastLogin: Date.now(),
-          photoURL: profile.photoURL,
-          activeDevices
-        }, { merge: true }).catch(() => {});
+      try {
+        if (!db) throw new Error('Firestore not initialized');
+        const userRef = doc(db, 'users', user.uid);
+        const snapshot = await getDoc(userRef);
 
-        this.startCloudRealtimeSync(user);
-        return profile;
-      } else {
-        const activeDevices = this._buildActiveDevicesMap({});
-        const newProfile = {
+        if (snapshot.exists()) {
+          const data = snapshot.data();
+          const profile = this._applyCloudDocument(user, data);
+          const activeDevices = this._buildActiveDevicesMap(data.activeDevices);
+
+          await setDoc(userRef, {
+            lastLogin: Date.now(),
+            photoURL: profile.photoURL,
+            activeDevices
+          }, { merge: true }).catch(() => {});
+
+          this.startCloudRealtimeSync(user);
+          return profile;
+        } else {
+          const activeDevices = this._buildActiveDevicesMap({});
+          const newProfile = {
+            uid: user.uid,
+            name: user.displayName || (user.email ? user.email.split('@')[0] : 'Music Lover'),
+            email: user.email,
+            photoURL: user.photoURL || null,
+            isLoggedIn: true,
+            favoriteArtists: Storage.getFavoriteArtists(),
+            likedSongs: Storage.getLikedSongs(),
+            playlists: Storage.getPlaylists(),
+            recentActivity: Storage.getRecentHistory().slice(0, 34),
+            activeDevices,
+            lastUpdatedByDeviceId: getOrCreateDeviceId(),
+            createdAt: Date.now(),
+            lastLogin: Date.now()
+          };
+          await setDoc(userRef, newProfile);
+          Storage.setCloudHydratedUid(user.uid);
+          this.userProfile = newProfile;
+          this._persistLocalAuthSession(newProfile);
+          if (newProfile.favoriteArtists?.length >= 3) {
+            Storage.setFavoriteArtistsFromCloud(newProfile.favoriteArtists);
+          }
+          this.startCloudRealtimeSync(user);
+          return newProfile;
+        }
+      } catch (err) {
+        console.warn('Firestore profile sync fallback to local:', err);
+        const fallback = {
           uid: user.uid,
           name: user.displayName || (user.email ? user.email.split('@')[0] : 'Music Lover'),
           email: user.email,
           photoURL: user.photoURL || null,
           isLoggedIn: true,
           favoriteArtists: Storage.getFavoriteArtists(),
-          likedSongs: Storage.getLikedSongs(),
-          playlists: Storage.getPlaylists(),
-          recentActivity: Storage.getRecentHistory().slice(0, 34),
-          activeDevices,
-          lastUpdatedByDeviceId: getOrCreateDeviceId(),
-          createdAt: Date.now(),
-          lastLogin: Date.now()
+          createdAt: Date.now()
         };
-        await setDoc(userRef, newProfile);
-        this.userProfile = newProfile;
-        this._persistLocalAuthSession(newProfile);
-        if (newProfile.favoriteArtists?.length >= 3) {
-          Storage.setFavoriteArtistsFromCloud(newProfile.favoriteArtists);
-        }
-        this.startCloudRealtimeSync(user);
-        return newProfile;
+        this.userProfile = fallback;
+        this._persistLocalAuthSession(fallback);
+        return fallback;
+      } finally {
+        this._syncInFlight?.delete(user.uid);
       }
-    } catch (err) {
-      console.warn('Firestore profile sync fallback to local:', err);
-      const fallback = {
-        uid: user.uid,
-        name: user.displayName || (user.email ? user.email.split('@')[0] : 'Music Lover'),
-        email: user.email,
-        photoURL: user.photoURL || null,
-        isLoggedIn: true,
-        favoriteArtists: Storage.getFavoriteArtists(),
-        createdAt: Date.now()
-      };
-      this.userProfile = fallback;
-      this._persistLocalAuthSession(fallback);
-      return fallback;
-    }
+    };
+
+    const promise = runSync();
+    this._syncInFlight?.set(user.uid, promise);
+    return promise;
   }
 
   /**
@@ -562,8 +582,9 @@ class AuthService {
    * Log Out (Flushes any unsynced local data to Cloud BEFORE signing out and clearing device storage)
    */
   async logOut() {
-    // 1. Ensure all local liked songs, playlists, artists & history are flushed safely to Firestore first
-    if (!this.userProfile?.isGuest) {
+    // 1. Flush local liked songs, playlists, artists & history ONLY if this account actually hydrated from cloud
+    const uid = this.currentUser?.uid || this.userProfile?.uid;
+    if (!this.userProfile?.isGuest && Storage.isCloudHydratedFor(uid)) {
       try {
         await Storage.syncUserDataToCloud();
       } catch (e) {}

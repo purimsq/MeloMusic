@@ -44,6 +44,22 @@ function normalizeTrackSchema(t) {
   };
 }
 
+// Recursively strips undefined, functions, and Blob values so Firestore setDoc never rejects a write
+function sanitizeForFirestore(val) {
+  if (val === undefined || typeof val === 'function') return undefined;
+  if (val === null || typeof val !== 'object') return val;
+  if (typeof Blob !== 'undefined' && val instanceof Blob) return null;
+  if (Array.isArray(val)) {
+    return val.map(sanitizeForFirestore).filter((v) => v !== undefined);
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    const clean = sanitizeForFirestore(v);
+    if (clean !== undefined) out[k] = clean;
+  }
+  return out;
+}
+
 const KEYS = {
   USER_PROFILE: 'melo_user_profile',
   FAVORITE_ARTISTS: 'melo_favorite_artists',
@@ -97,6 +113,8 @@ export const Storage = {
 
   clearSession() {
     try {
+      this._sessionEpoch = (this._sessionEpoch || 0) + 1;
+      this._hydratedCloudUid = null;
       if (this._cloudSyncTimer) {
         clearTimeout(this._cloudSyncTimer);
         this._cloudSyncTimer = null;
@@ -345,8 +363,10 @@ export const Storage = {
       }));
 
       // Resolve master stream ID in background if missing so full song is always ready
+      const likeEpoch = this._sessionEpoch || 0;
       if (!likedTrack.youtubeId && navigator.onLine) {
         musicSearchService.resolveYouTubeVideoId(likedTrack).then(yId => {
+          if ((this._sessionEpoch || 0) !== likeEpoch) return;
           if (yId) {
             let cur = Storage.getLikedSongs();
             cur = cur.map(t => t.id === likedTrack.id ? { ...t, youtubeId: yId, videoId: t.videoId || yId } : t);
@@ -852,6 +872,16 @@ export const Storage = {
 
   // --- CLOUD HYDRATION & REAL-TIME SYNC ---
   _isApplyingCloudUpdate: false,
+  _hydratedCloudUid: null,
+  _sessionEpoch: 0,
+
+  setCloudHydratedUid(uid) {
+    this._hydratedCloudUid = uid || null;
+  },
+
+  isCloudHydratedFor(uid) {
+    return Boolean(uid) && this._hydratedCloudUid === uid;
+  },
 
   setFavoriteArtistsFromCloud(artistIds) {
     if (!Array.isArray(artistIds)) return;
@@ -884,10 +914,15 @@ export const Storage = {
     if (!Array.isArray(playlists)) return;
     this._isApplyingCloudUpdate = true;
     try {
-      const sanitized = playlists.map(pl => ({
-        ...pl,
-        tracks: Array.isArray(pl?.tracks) ? pl.tracks.map(normalizeTrackSchema).filter(Boolean) : []
-      }));
+      const sanitized = playlists
+        .filter(pl => pl && typeof pl === 'object')
+        .map((pl, idx) => ({
+          ...pl,
+          id: pl.id || `playlist-cloud-${idx}`,
+          title: pl.title || 'Untitled Playlist',
+          description: typeof pl.description === 'string' ? pl.description : '',
+          tracks: Array.isArray(pl.tracks) ? pl.tracks.map(normalizeTrackSchema).filter(Boolean) : []
+        }));
       const { list } = this.normalizePlaylistBranding(sanitized);
       localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(list));
       window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
@@ -927,6 +962,9 @@ export const Storage = {
   },
 
   async flushPendingCloudSync() {
+    const profile = this.getUserProfile();
+    const uid = auth?.currentUser?.uid || profile?.uid;
+    if (!this.isCloudHydratedFor(uid)) return;
     if (this.hasPendingCloudSync()) {
       await this.syncUserDataToCloud();
     }
@@ -937,6 +975,11 @@ export const Storage = {
     const profile = this.getUserProfile();
     const uid = auth?.currentUser?.uid || profile?.uid;
     if (!uid || !profile?.isLoggedIn || profile?.isGuest) return;
+
+    // Never overwrite Firestore with empty/stale local arrays before cloud data for this UID has hydrated
+    if (!this.isCloudHydratedFor(uid)) {
+      return false;
+    }
 
     // Wait for Firebase Auth user if not yet ready, marking pending sync to flush on auth/online
     if (!auth?.currentUser || !db || !navigator.onLine) {
@@ -951,7 +994,7 @@ export const Storage = {
       const userRef = doc(db, 'users', uid);
       const serializeTrack = (t, extra = {}) => {
         const norm = normalizeTrackSchema(t);
-        return {
+        return sanitizeForFirestore({
           id: norm.id,
           videoId: norm.videoId || null,
           youtubeId: norm.youtubeId || null,
@@ -963,22 +1006,22 @@ export const Storage = {
           cover: norm.cover || '',
           audioUrl: norm.audioUrl || null,
           ...extra
-        };
+        });
       };
 
-      const serializedPlaylists = this.getPlaylists().map(pl => ({
+      const serializedPlaylists = this.getPlaylists().map(pl => sanitizeForFirestore({
         ...pl,
         tracks: Array.isArray(pl?.tracks) ? pl.tracks.map(t => serializeTrack(t)) : []
       }));
 
-      await setDoc(userRef, {
+      await setDoc(userRef, sanitizeForFirestore({
         likedSongs: this.getLikedSongs().map(t => serializeTrack(t, { likedAt: t.likedAt || nowTs })),
         playlists: serializedPlaylists,
         favoriteArtists: this.getFavoriteArtists(),
         recentActivity: this.getRecentHistory().slice(0, 34).map(t => serializeTrack(t, { playedAt: t.playedAt || nowTs })),
         lastUpdatedByDeviceId: deviceId,
         updatedAt: nowTs
-      }, { merge: true });
+      }), { merge: true });
 
       try { localStorage.removeItem(PENDING_CLOUD_SYNC_KEY); } catch (e) {}
       return true;
@@ -1041,6 +1084,7 @@ export const Storage = {
       ]);
 
       if (!snap.exists()) {
+        this.setCloudHydratedUid(uid);
         if (onPhase) onPhase('syncing');
         const ok = await this.syncUserDataToCloud();
         return ok ? { status: 'synced', direction: 'upload' } : { status: 'error' };
@@ -1055,15 +1099,17 @@ export const Storage = {
       };
       const cloudSig = this._buildSyncSignature(cloudState);
       const pendingLocal = this.hasPendingCloudSync();
+      const wasHydrated = this.isCloudHydratedFor(uid);
 
       if (localSig === cloudSig && !pendingLocal) {
+        this.setCloudHydratedUid(uid);
         return { status: 'in-sync' };
       }
 
       if (onPhase) onPhase('syncing');
       const cloudUpdatedAt = Number(cloudData.updatedAt || 0);
 
-      if (pendingLocal || localUpdatedAt > cloudUpdatedAt) {
+      if (wasHydrated && (pendingLocal || localUpdatedAt > cloudUpdatedAt)) {
         const ok = await this.syncUserDataToCloud();
         await new Promise((r) => setTimeout(r, 380));
         return ok ? { status: 'synced', direction: 'upload' } : { status: 'error' };
@@ -1080,6 +1126,7 @@ export const Storage = {
         if (Array.isArray(cloudData.recentActivity)) {
           this.setRecentHistoryFromCloud(cloudData.recentActivity);
         }
+        this.setCloudHydratedUid(uid);
         try { localStorage.removeItem(PENDING_CLOUD_SYNC_KEY); } catch (e) {}
         await new Promise((r) => setTimeout(r, 380));
         return { status: 'synced', direction: 'download' };

@@ -225,6 +225,7 @@ class App {
 
         if (alreadyOnboarded) {
           this.initHomeView();
+          this.libraryViewApi?.refresh?.();
           this.navigateTo('home', false);
         } else {
           this.navigateTo('artist-select', false);
@@ -289,7 +290,7 @@ class App {
     });
 
     // 9. Library View (Liked Music & Custom Playlists)
-    renderLibraryView(this.libraryContainer, {
+    this.libraryViewApi = renderLibraryView(this.libraryContainer, {
       audioEngine,
       onSelectTrack: (track) => {
         audioEngine.loadTrack(track, true);
@@ -369,6 +370,11 @@ class App {
         this.showToast('You are offline');
       } else {
         this.showToast('Back online');
+        if (authService.currentUser && !Storage.isCloudHydratedFor(authService.currentUser.uid)) {
+          authService.syncUserProfile(authService.currentUser).then(() => {
+            this.libraryViewApi?.refresh?.();
+          }).catch(() => {});
+        }
       }
     });
 
@@ -1407,7 +1413,10 @@ class App {
     }
     if (this.libraryContainer) {
       this.libraryContainer.style.display = tabName === 'library' ? 'block' : 'none';
-      if (tabName === 'library') this.libraryContainer.scrollTop = 0;
+      if (tabName === 'library') {
+        this.libraryContainer.scrollTop = 0;
+        this.libraryViewApi?.refresh?.();
+      }
     }
 
     const homeView = document.querySelector('#view-home');

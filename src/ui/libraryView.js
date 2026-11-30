@@ -577,4 +577,10 @@ export function renderLibraryView(container, { audioEngine, onSelectTrack, onOpe
 
   container.innerHTML = buildHtml();
   attachEvents();
+
+  return {
+    refresh: () => {
+      if (container.querySelector('#view-library')) refreshBody();
+    }
+  };
 }
