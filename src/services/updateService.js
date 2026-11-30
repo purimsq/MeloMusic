@@ -7,7 +7,7 @@ const SESSION_CHECK_KEY = 'muse_mobile_update_checked_session';
 
 class UpdateService {
   constructor() {
-    this.currentVersion = String(pkg?.version || '1.0.9').replace(/^v/, '').trim();
+    this.currentVersion = String(pkg?.version || '1.0.10').replace(/^v/, '').trim();
     this.status = 'idle'; // 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'verifying' | 'ready' | 'permission-required' | 'error'
     this.latestVersion = null;
     this.releaseNotes = '';
