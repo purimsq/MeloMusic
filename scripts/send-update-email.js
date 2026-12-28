@@ -149,7 +149,7 @@ async function main() {
       androidVersion,
       desktopVersion,
       androidReleaseUrl: `https://github.com/purimsq/MeloMusic/releases/tag/android-v${androidVersion}`,
-      androidDownloadUrl: `https://github.com/purimsq/MeloMusic/releases/download/android-v${androidVersion}/MUSE-Android-v${androidVersion}.apk`,
+      androidDownloadUrl: `https://github.com/purimsq/MeloMusic/releases/download/android-v${androidVersion}/MUSE-Android.apk`,
       desktopReleaseUrl: `https://github.com/purimsq/MeloMusic/releases/tag/v${desktopVersion}`,
       desktopDownloadUrl: `https://github.com/purimsq/MeloMusic/releases/download/v${desktopVersion}/MUSE-Setup-${desktopVersion}.exe`,
       allReleasesUrl: 'https://github.com/purimsq/MeloMusic/releases',
