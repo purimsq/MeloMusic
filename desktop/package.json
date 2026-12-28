@@ -48,7 +48,8 @@
     "publish": {
       "provider": "github",
       "owner": "purimsq",
-      "repo": "MeloMusic"
+      "repo": "MeloMusic",
+      "releaseType": "release"
     }
   },
   "dependencies": {

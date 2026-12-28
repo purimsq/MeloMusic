@@ -71,10 +71,10 @@ jobs:
           VERSION=$(node -e "console.log(require('./package.json').version || '1.0.4')")
           cd android
           if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon --max-workers=2
             SRC_APK="app/build/outputs/apk/release/app-release.apk"
           else
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleDebug --no-daemon --max-workers=2
             SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
           fi
           cd ..
