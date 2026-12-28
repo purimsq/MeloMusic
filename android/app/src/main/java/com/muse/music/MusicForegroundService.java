@@ -81,6 +81,44 @@ public class MusicForegroundService extends Service {
     private volatile boolean pausedByTransientFocus = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable pendingModeResumeRunnable = this::handleCallInterruptionResume;
+    private final Runnable checkLegacyCallModeRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return;
+            if ("device".equals(activePlaybackSource) || (!isPlaying && !pausedByTransientFocus)) {
+                return;
+            }
+            if (isPhoneInCallOrRing()) {
+                handleCallInterruptionPause();
+            } else if (pausedByTransientFocus) {
+                mainHandler.removeCallbacks(pendingModeResumeRunnable);
+                mainHandler.postDelayed(pendingModeResumeRunnable, 380);
+            }
+            if (isPlaying || pausedByTransientFocus) {
+                mainHandler.postDelayed(this, 750);
+            }
+        }
+    };
+
+    private boolean isPhoneInCallOrRing() {
+        if (audioManager == null) return false;
+        try {
+            int mode = audioManager.getMode();
+            return mode == AudioManager.MODE_RINGTONE
+                    || mode == AudioManager.MODE_IN_CALL
+                    || mode == AudioManager.MODE_IN_COMMUNICATION;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void startLegacyCallModeWatchIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return;
+        mainHandler.removeCallbacks(checkLegacyCallModeRunnable);
+        if (!"device".equals(activePlaybackSource) && (isPlaying || pausedByTransientFocus)) {
+            mainHandler.postDelayed(checkLegacyCallModeRunnable, 750);
+        }
+    }
 
     // Playback state & metadata
     private String activePlaybackSource = "youtube"; // "youtube" | "device"
@@ -176,30 +214,29 @@ public class MusicForegroundService extends Service {
     private void initAudioFocus() {
         try {
             audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            // AudioFocus listener is ONLY used when MusicForegroundService owns native "device" MediaPlayer.
+            // For WebView ("youtube" / streaming), Chromium owns AudioFocus directly; requesting AudioFocus here
+            // evicts WebView's focus and causes forced auto-pausing in an endless loop.
             audioFocusListener = focusChange -> {
+                if (!"device".equals(activePlaybackSource)) {
+                    return;
+                }
                 switch (focusChange) {
                     case AudioManager.AUDIOFOCUS_LOSS:
                         pausedByTransientFocus = false;
                         mainHandler.removeCallbacks(pendingModeResumeRunnable);
-                        if ("device".equals(activePlaybackSource)) {
-                            pauseDeviceAudio();
-                        } else {
-                            isPlaying = false;
-                            updateMediaSessionStateAndMetadata();
-                            updateNotification();
-                            MainActivity.dispatchMediaAction("pause");
-                        }
+                        pauseDeviceAudio();
                         break;
                     case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
                         handleCallInterruptionPause();
                         break;
                     case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                        if ("device".equals(activePlaybackSource) && mediaPlayer != null && isPlaying) {
+                        if (mediaPlayer != null && isPlaying) {
                             try { mediaPlayer.setVolume(0.18f, 0.18f); } catch (Exception ignored) {}
                         }
                         break;
                     case AudioManager.AUDIOFOCUS_GAIN:
-                        if ("device".equals(activePlaybackSource) && mediaPlayer != null) {
+                        if (mediaPlayer != null) {
                             try { mediaPlayer.setVolume(1.0f, 1.0f); } catch (Exception ignored) {}
                         }
                         handleCallInterruptionResume();
@@ -460,8 +497,15 @@ public class MusicForegroundService extends Service {
     public void setActivePlaybackSource(String source) {
         if (source != null) {
             this.activePlaybackSource = source;
-            if ("youtube".equals(source) && mediaPlayer != null && isPlaying) {
-                stopDeviceAudio();
+            if (!"device".equals(source)) {
+                if (mediaPlayer != null && isPlaying) {
+                    stopDeviceAudio();
+                } else {
+                    abandonAudioFocus();
+                }
+                startLegacyCallModeWatchIfNeeded();
+            } else {
+                mainHandler.removeCallbacks(checkLegacyCallModeRunnable);
             }
         }
     }
@@ -507,13 +551,23 @@ public class MusicForegroundService extends Service {
         }
 
         if (playing) {
-            pausedByTransientFocus = false;
-            requestAudioFocus();
+            if (!isPhoneInCallOrRing()) {
+                pausedByTransientFocus = false;
+            }
+            if ("device".equals(activePlaybackSource)) {
+                requestAudioFocus();
+            } else {
+                abandonAudioFocus();
+                startLegacyCallModeWatchIfNeeded();
+            }
             acquireWakeLock();
             acquireWifiLock();
             updateMediaSessionStateAndMetadata();
             startAsForegroundService();
         } else {
+            if (!pausedByTransientFocus) {
+                mainHandler.removeCallbacks(checkLegacyCallModeRunnable);
+            }
             updateMediaSessionStateAndMetadata();
             updateNotification();
         }
@@ -903,10 +957,19 @@ public class MusicForegroundService extends Service {
         }
 
         if (isPlaying) {
-            pausedByTransientFocus = false;
-            requestAudioFocus();
+            if (!isPhoneInCallOrRing()) {
+                pausedByTransientFocus = false;
+            }
+            if ("device".equals(activePlaybackSource)) {
+                requestAudioFocus();
+            } else {
+                abandonAudioFocus();
+                startLegacyCallModeWatchIfNeeded();
+            }
             acquireWakeLock();
             acquireWifiLock();
+        } else if (!pausedByTransientFocus) {
+            mainHandler.removeCallbacks(checkLegacyCallModeRunnable);
         }
         updateMediaSessionStateAndMetadata();
         startAsForegroundService();
@@ -1165,6 +1228,7 @@ public class MusicForegroundService extends Service {
     @Override
     public void onDestroy() {
         mainHandler.removeCallbacks(pendingModeResumeRunnable);
+        mainHandler.removeCallbacks(checkLegacyCallModeRunnable);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && audioManager != null && audioModeChangedListener != null) {
             try {
                 audioManager.removeOnModeChangedListener((AudioManager.OnModeChangedListener) audioModeChangedListener);
