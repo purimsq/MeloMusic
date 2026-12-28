@@ -13,13 +13,16 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -69,11 +72,15 @@ public class MusicForegroundService extends Service {
     private WifiManager.WifiLock wifiLock;
     private final ExecutorService imageExecutor = Executors.newSingleThreadExecutor();
 
-    // Native Media Player & Audio Focus for Reliable Device Music
+    // Native Media Player & Audio Focus for Reliable Call/Media Interruptions
     private MediaPlayer mediaPlayer;
     private AudioManager audioManager;
     private AudioManager.OnAudioFocusChangeListener audioFocusListener;
-    private boolean pausedByTransientFocus = false;
+    private AudioFocusRequest audioFocusRequest;
+    private Object audioModeChangedListener; // AudioManager.OnModeChangedListener on API 31+
+    private volatile boolean pausedByTransientFocus = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable pendingModeResumeRunnable = this::handleCallInterruptionResume;
 
     // Playback state & metadata
     private String activePlaybackSource = "youtube"; // "youtube" | "device"
@@ -121,49 +128,100 @@ public class MusicForegroundService extends Service {
         initMediaSession();
     }
 
+    private void handleCallInterruptionPause() {
+        mainHandler.removeCallbacks(pendingModeResumeRunnable);
+        if ("device".equals(activePlaybackSource)) {
+            if (isPlaying || (mediaPlayer != null && mediaPlayer.isPlaying())) {
+                pausedByTransientFocus = true;
+                if (mediaPlayer != null) {
+                    try {
+                        mediaPlayer.pause();
+                        currentPositionMs = mediaPlayer.getCurrentPosition();
+                    } catch (Exception ignored) {}
+                }
+                isPlaying = false;
+                // Keep AudioFocus listener registered so AUDIOFOCUS_GAIN fires when call hangs up!
+                updateMediaSessionStateAndMetadata();
+                updateNotification();
+                notifyWebViewPlaybackSync("pause", currentPositionMs, currentDurationMs);
+            }
+        } else {
+            if (isPlaying || MainActivity.isJsAudioActive()) {
+                pausedByTransientFocus = true;
+                isPlaying = false;
+                updateMediaSessionStateAndMetadata();
+                updateNotification();
+                MainActivity.dispatchMediaAction("call-pause");
+            }
+        }
+    }
+
+    private void handleCallInterruptionResume() {
+        if (!pausedByTransientFocus) return;
+        pausedByTransientFocus = false;
+        if ("device".equals(activePlaybackSource)) {
+            if (mediaPlayer != null && !isPlaying) {
+                try { mediaPlayer.setVolume(1.0f, 1.0f); } catch (Exception ignored) {}
+                resumeDeviceAudio();
+            }
+        } else {
+            MainActivity activity = MainActivity.getInstance();
+            if (activity != null) {
+                activity.runOnUiThread(() -> activity.keepWebViewAlive());
+            }
+            MainActivity.dispatchMediaAction("call-resume");
+        }
+    }
+
     private void initAudioFocus() {
         try {
             audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             audioFocusListener = focusChange -> {
-                if ("device".equals(activePlaybackSource)) {
-                    switch (focusChange) {
-                        case AudioManager.AUDIOFOCUS_LOSS:
-                        case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                            pauseDeviceAudio();
-                            break;
-                        case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                            if (mediaPlayer != null && isPlaying) {
-                                try { mediaPlayer.setVolume(0.2f, 0.2f); } catch (Exception ignored) {}
-                            }
-                            break;
-                        case AudioManager.AUDIOFOCUS_GAIN:
-                            if (mediaPlayer != null) {
-                                try {
-                                    mediaPlayer.setVolume(1.0f, 1.0f);
-                                    if (!isPlaying) {
-                                        resumeDeviceAudio();
-                                    }
-                                } catch (Exception ignored) {}
-                            }
-                            break;
-                    }
-                } else {
-                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                switch (focusChange) {
+                    case AudioManager.AUDIOFOCUS_LOSS:
                         pausedByTransientFocus = false;
-                        MainActivity.dispatchMediaAction("pause");
-                    } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                        if (isPlaying) {
-                            pausedByTransientFocus = true;
+                        mainHandler.removeCallbacks(pendingModeResumeRunnable);
+                        if ("device".equals(activePlaybackSource)) {
+                            pauseDeviceAudio();
+                        } else {
+                            isPlaying = false;
+                            updateMediaSessionStateAndMetadata();
+                            updateNotification();
                             MainActivity.dispatchMediaAction("pause");
                         }
-                    } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-                        if (pausedByTransientFocus) {
-                            pausedByTransientFocus = false;
-                            MainActivity.dispatchMediaAction("play");
+                        break;
+                    case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                        handleCallInterruptionPause();
+                        break;
+                    case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                        if ("device".equals(activePlaybackSource) && mediaPlayer != null && isPlaying) {
+                            try { mediaPlayer.setVolume(0.18f, 0.18f); } catch (Exception ignored) {}
                         }
-                    }
+                        break;
+                    case AudioManager.AUDIOFOCUS_GAIN:
+                        if ("device".equals(activePlaybackSource) && mediaPlayer != null) {
+                            try { mediaPlayer.setVolume(1.0f, 1.0f); } catch (Exception ignored) {}
+                        }
+                        handleCallInterruptionResume();
+                        break;
                 }
             };
+
+            // Android 12+ backup: detect cellular rings, in-call & VoIP call audio modes directly
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && audioManager != null) {
+                AudioManager.OnModeChangedListener modeListener = mode -> {
+                    if (mode == AudioManager.MODE_RINGTONE
+                            || mode == AudioManager.MODE_IN_CALL
+                            || mode == AudioManager.MODE_IN_COMMUNICATION) {
+                        handleCallInterruptionPause();
+                    } else if (mode == AudioManager.MODE_NORMAL && pausedByTransientFocus) {
+                        mainHandler.removeCallbacks(pendingModeResumeRunnable);
+                        mainHandler.postDelayed(pendingModeResumeRunnable, 380);
+                    }
+                };
+                audioModeChangedListener = modeListener;
+                audioManager.addOnModeChangedListener(Executors.newSingleThreadExecutor(), modeListener);
+            }
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -172,6 +230,22 @@ public class MusicForegroundService extends Service {
     private boolean requestAudioFocus() {
         if (audioManager == null) return true;
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build();
+                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(true)
+                            .setWillPauseWhenDucked(true)
+                            .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
+                            .build();
+                }
+                int result = audioManager.requestAudioFocus(audioFocusRequest);
+                return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            }
             int result = audioManager.requestAudioFocus(
                     audioFocusListener,
                     AudioManager.STREAM_MUSIC,
@@ -184,9 +258,13 @@ public class MusicForegroundService extends Service {
     }
 
     private void abandonAudioFocus() {
-        if (audioManager != null && audioFocusListener != null) {
+        if (audioManager != null) {
             try {
-                audioManager.abandonAudioFocus(audioFocusListener);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                    audioManager.abandonAudioFocusRequest(audioFocusRequest);
+                } else if (audioFocusListener != null) {
+                    audioManager.abandonAudioFocus(audioFocusListener);
+                }
             } catch (Exception ignored) {}
         }
     }
@@ -429,6 +507,8 @@ public class MusicForegroundService extends Service {
         }
 
         if (playing) {
+            pausedByTransientFocus = false;
+            requestAudioFocus();
             acquireWakeLock();
             acquireWifiLock();
             updateMediaSessionStateAndMetadata();
@@ -823,6 +903,8 @@ public class MusicForegroundService extends Service {
         }
 
         if (isPlaying) {
+            pausedByTransientFocus = false;
+            requestAudioFocus();
             acquireWakeLock();
             acquireWifiLock();
         }
@@ -1082,6 +1164,13 @@ public class MusicForegroundService extends Service {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(pendingModeResumeRunnable);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && audioManager != null && audioModeChangedListener != null) {
+            try {
+                audioManager.removeOnModeChangedListener((AudioManager.OnModeChangedListener) audioModeChangedListener);
+            } catch (Exception ignored) {}
+            audioModeChangedListener = null;
+        }
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

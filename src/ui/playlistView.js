@@ -3,8 +3,9 @@ import { Icons } from './icons.js';
 import { Storage } from '../services/storage.js';
 import { DEFAULT_FALLBACK_COVER, SAMPLE_TRACKS } from '../data/samples.js';
 import { homeFeedService } from '../services/homeFeedService.js';
+import { tasteEngine } from '../services/tasteEngine.js';
 import { getTrackArtworkUrl } from '../services/artworkService.js';
-import { renderPlaylistCoverHtml, showConfirmModal, showTrackActionMenu, emitToast, bindSwipePlayNext, buildSheetLoaderHtml, openSheetWithRelay } from '../utils/uiHelpers.js';
+import { renderPlaylistCoverHtml, showConfirmModal, showTrackActionMenu, showShareToFriendModal, emitToast, bindSwipePlayNext, buildSheetLoaderHtml, openSheetWithRelay } from '../utils/uiHelpers.js';
 
 export function renderPlaylistView(container, { playlist, audioEngine, onBack, onOpenPlayer, onOpenArtist }) {
   if (typeof container._cleanupPlaylist === 'function') {
@@ -12,8 +13,22 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
   }
 
   const isLikedFolder = !!(playlist.isLikedFolder || playlist.id === 'playlist-liked-songs');
-  let tracks = isLikedFolder ? [...Storage.getLikedSongs()] : [...(playlist.tracks || [])];
-  const isCustomPlaylist = !isLikedFolder && Boolean(playlist.id && playlist.id.startsWith('playlist-'));
+  const isOnRepeatFolder = !!(
+    playlist.isForYouFolder ||
+    playlist.isOnRepeatFolder ||
+    playlist.id === 'playlist-for-you' ||
+    playlist.id === 'playlist-on-repeat'
+  );
+  const isRemotePlaylist = !!(
+    playlist.isRemotePlaylist ||
+    (playlist.browseId && !isLikedFolder && !isOnRepeatFolder && !String(playlist.id || '').startsWith('playlist-'))
+  );
+  let tracks = isLikedFolder
+    ? [...Storage.getLikedSongs()]
+    : isOnRepeatFolder
+    ? [...(tasteEngine.getForYouPlaylist().tracks || [])]
+    : [...(playlist.tracks || [])];
+  const isCustomPlaylist = !isLikedFolder && !isOnRepeatFolder && !isRemotePlaylist && Boolean(playlist.id && playlist.id.startsWith('playlist-'));
   let isAddSheetOpen = false;
   let searchDebounce = null;
   let addRevealTimer = null;
@@ -23,12 +38,19 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
   let isSearchingAdd = false;
   let isInitialLoading = true;
   let initialLoadTimer = null;
-  let keepRecommendationsVisible = tracks.length === 0;
+  let keepRecommendationsVisible = tracks.length === 0 && !isOnRepeatFolder && !isRemotePlaylist;
   const sessionSuggestions = getDefaultSuggestions().slice(0, 6);
 
   function syncTracksFromStorage() {
     if (isLikedFolder) {
       tracks = [...Storage.getLikedSongs()];
+    } else if (isOnRepeatFolder) {
+      const latestForYou = tasteEngine.getForYouPlaylist();
+      tracks = [...(latestForYou.tracks || [])];
+      playlist.tracks = tracks;
+      playlist.description = latestForYou.description;
+    } else if (isRemotePlaylist) {
+      return;
     } else {
       const latest = Storage.getPlaylists().find(p => p.id === playlist.id);
       if (latest) {
@@ -101,7 +123,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
   }
 
   function renderInstantRecHtml() {
-    if (!keepRecommendationsVisible || sessionSuggestions.length === 0) return '';
+    if (isOnRepeatFolder || isRemotePlaylist || !keepRecommendationsVisible || sessionSuggestions.length === 0) return '';
     return `
       <div class="pl-quick-suggestions-block">
         <div class="search-section-head">
@@ -139,21 +161,38 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
     if (tracks.length === 0) {
       return `
         <div class="flat-empty-state" style="padding-bottom: 18px;">
-          <div class="flat-empty-icon" style="${isLikedFolder ? 'background: rgba(229, 57, 53, 0.12); color: #E53935;' : ''}">
-            ${isLikedFolder ? Icons.heart(26, true) : Icons.music(26)}
+          <div class="flat-empty-icon" style="${isLikedFolder ? 'background: rgba(229, 57, 53, 0.12); color: #E53935;' : isOnRepeatFolder ? 'background: rgba(99, 102, 241, 0.12); color: #4F46E5;' : isRemotePlaylist ? 'background: rgba(17, 17, 25, 0.06); color: var(--text-primary);' : ''}">
+            ${isLikedFolder ? Icons.heart(26, true) : isOnRepeatFolder ? Icons.sparkles(26) : isRemotePlaylist ? Icons.wifiOff(24) : Icons.music(26)}
           </div>
           <p class="flat-empty-title">
-            ${isLikedFolder ? 'Your Liked Music is waiting for sound' : 'This playlist is ready for sound'}
+            ${isLikedFolder
+              ? 'Your Liked Music is waiting for sound'
+              : isOnRepeatFolder
+              ? 'Your For You mix builds as you listen'
+              : isRemotePlaylist
+              ? 'Could not load playlist tracks'
+              : 'This playlist is ready for sound'}
           </p>
           <span class="flat-empty-sub">
             ${isLikedFolder
               ? 'Save songs by tapping the heart icon on any track or searching below.'
+              : isOnRepeatFolder
+              ? 'Play, repeat, or like songs you love and MUSE will arrange up to 20 favorites here automatically.'
+              : isRemotePlaylist
+              ? 'Check your internet connection and tap Retry to load songs.'
               : `Add tracks from recommendations below or search the catalog for "${escapeHtml(playlist.title)}".`}
           </span>
-          <button type="button" class="btn-black-pill" id="btn-trigger-add-modal" style="margin-top: 8px;">
-            ${Icons.plus(16)}
-            <span>${isLikedFolder ? 'Discover Songs' : 'Add Songs'}</span>
-          </button>
+          ${isRemotePlaylist ? `
+            <button type="button" class="btn-black-pill home-retry-btn" id="btn-retry-remote-playlist" style="margin-top: 8px;">
+              <span class="home-retry-icon">${Icons.sync(15)}</span>
+              <span>Retry</span>
+            </button>
+          ` : (!isOnRepeatFolder ? `
+            <button type="button" class="btn-black-pill home-retry-btn" id="btn-trigger-add-modal" style="margin-top: 8px;">
+              ${Icons.plus(16)}
+              <span>${isLikedFolder ? 'Discover Songs' : 'Add Songs'}</span>
+            </button>
+          ` : '')}
         </div>
       `;
     }
@@ -172,7 +211,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
 
     return visibleTracks.map((track, i) => {
       const isCurrent = track.id === currentTrackId || (track.youtubeId && audioEngine?.currentTrack?.youtubeId === track.youtubeId);
-      const isLiked = Storage.isSongLiked(track.id);
+      const isLiked = Storage.isSongLiked(track);
       const isDownloaded = track.isDownloaded === true;
       const isDevice = track.source === 'device' || track.isDeviceTrack;
 
@@ -257,7 +296,11 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
   }
 
   function renderFullContent() {
-    const gradientClass = isLikedFolder ? 'ambient-liked' : 'ambient-playlist';
+    const gradientClass = isLikedFolder
+      ? 'ambient-liked'
+      : isOnRepeatFolder
+      ? 'ambient-on-repeat'
+      : 'ambient-playlist';
     const stickyCoverHtml = renderPlaylistCoverHtml({ ...playlist, tracks }, { isHero: false });
     const countLabel = `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`;
     return `
@@ -281,9 +324,14 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
             <button type="button" class="btn-pl-mini-play" id="btn-sticky-play" title="Play" ${tracks.length === 0 ? 'disabled' : ''}>
               ${Icons.play(14)}
             </button>
-            <button type="button" class="btn-circle-nav pl-glass-nav-btn" id="btn-top-add-songs" title="${isLikedFolder ? 'Find songs to save' : 'Add Songs to Playlist'}">
-              ${Icons.plus(18)}
+            <button type="button" class="btn-circle-nav pl-glass-nav-btn" id="btn-top-share-playlist" title="Send Playlist to Friend">
+              ${Icons.share(16)}
             </button>
+            ${(!isOnRepeatFolder && !isRemotePlaylist) ? `
+              <button type="button" class="btn-circle-nav pl-glass-nav-btn" id="btn-top-add-songs" title="${isLikedFolder ? 'Find songs to save' : 'Add Songs to Playlist'}">
+                ${Icons.plus(18)}
+              </button>
+            ` : ''}
           </div>
         </div>
 
@@ -291,7 +339,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
           ${isInitialLoading ? `
             <div class="page-loading-center">
               <div class="ceramic-spinner"></div>
-              <span>${isLikedFolder ? 'Loading Liked Music...' : 'Loading playlist...'}</span>
+              <span>${isLikedFolder ? 'Loading Liked Music...' : isOnRepeatFolder ? 'Arranging For You...' : isRemotePlaylist ? 'Loading playlist tracks...' : 'Loading playlist...'}</span>
             </div>
           ` : `
           <div class="artist-profile-content artist-reveal" style="gap: 10px;">
@@ -306,11 +354,11 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
 
             <div class="playlist-editorial-meta" id="playlist-editorial-meta">
               <div class="playlist-attribution-row">
-                <span class="playlist-owner-badge ${isLikedFolder ? 'is-liked' : ''}">
-                  ${isLikedFolder ? Icons.heart(10, true) : 'M'}
+                <span class="playlist-owner-badge ${isLikedFolder ? 'is-liked' : isOnRepeatFolder ? 'is-repeat' : ''}">
+                  ${isLikedFolder ? Icons.heart(10, true) : isOnRepeatFolder ? Icons.sparkles(10) : (isRemotePlaylist ? Icons.music(10) : 'M')}
                 </span>
                 <span class="playlist-attribution-name">
-                  ${isLikedFolder ? 'Liked Music' : escapeHtml(curatorName)}
+                  ${isLikedFolder ? 'Liked Music' : isOnRepeatFolder ? 'MUSE For You' : isRemotePlaylist ? escapeHtml(playlist.curator || 'YouTube Music') : escapeHtml(curatorName)}
                 </span>
                 <span class="playlist-meta-sep">•</span>
                 <span class="playlist-stats-dot" id="playlist-stats-label">${countLabel} • ${calculateTotalDuration(tracks)}</span>
@@ -318,7 +366,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
               <h1 class="playlist-editorial-title">${escapeHtml(playlist.title)}</h1>
               <p class="playlist-editorial-sub">
                 ${escapeHtml(
-                  (playlist.description || (isLikedFolder ? 'Personal collection • Saved for offline listening.' : 'Curated playlist on MUSE'))
+                  (playlist.description || (isLikedFolder ? 'Personal collection • Saved for offline listening.' : isRemotePlaylist ? `Curated playlist • ${(playlist.curator || 'YouTube Music')}` : 'Curated playlist on MUSE'))
                     .replace(/\bon\s+melo\b/gi, 'on MUSE')
                 )}
               </p>
@@ -326,10 +374,22 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
 
             <!-- Centered YT Music Circular Control Strip -->
             <div class="playlist-ytm-actions">
-              <button type="button" class="pl-ytm-action-item" id="btn-hero-add-songs" title="${isLikedFolder ? 'Discover Songs' : 'Add Songs'}">
-                <span class="pl-ytm-circle">${Icons.plus(18)}</span>
-                <span class="pl-ytm-label">${isLikedFolder ? 'Discover' : 'Add'}</span>
-              </button>
+              ${isOnRepeatFolder ? `
+                <button type="button" class="pl-ytm-action-item" id="btn-save-on-repeat-copy" title="Save Snapshot as Playlist" ${tracks.length === 0 ? 'disabled' : ''}>
+                  <span class="pl-ytm-circle">${Icons.plus(18)}</span>
+                  <span class="pl-ytm-label">Save Copy</span>
+                </button>
+              ` : isRemotePlaylist ? `
+                <button type="button" class="pl-ytm-action-item ${Storage.isRemotePlaylistSaved(playlist.browseId) ? 'is-saved' : ''}" id="btn-save-remote-playlist" title="${Storage.isRemotePlaylistSaved(playlist.browseId) ? 'Saved in Your Library' : 'Save Playlist to Library'}" ${tracks.length === 0 ? 'disabled' : ''}>
+                  <span class="pl-ytm-circle">${Storage.isRemotePlaylistSaved(playlist.browseId) ? Icons.check(17) : Icons.plus(18)}</span>
+                  <span class="pl-ytm-label">${Storage.isRemotePlaylistSaved(playlist.browseId) ? 'In Library' : 'Save'}</span>
+                </button>
+              ` : `
+                <button type="button" class="pl-ytm-action-item" id="btn-hero-add-songs" title="${isLikedFolder ? 'Discover Songs' : 'Add Songs'}">
+                  <span class="pl-ytm-circle">${Icons.plus(18)}</span>
+                  <span class="pl-ytm-label">${isLikedFolder ? 'Discover' : 'Add'}</span>
+                </button>
+              `}
 
               <button type="button" class="pl-ytm-action-item" id="btn-playlist-shuffle" title="Shuffle" ${tracks.length === 0 ? 'disabled' : ''}>
                 <span class="pl-ytm-circle">${Icons.shuffle(17)}</span>
@@ -339,6 +399,11 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
               <button type="button" class="pl-ytm-action-item is-primary" id="btn-playlist-play-all" title="Play All" ${tracks.length === 0 ? 'disabled' : ''}>
                 <span class="pl-ytm-circle play-main">${Icons.play(22)}</span>
                 <span class="pl-ytm-label">Play</span>
+              </button>
+
+              <button type="button" class="pl-ytm-action-item" id="btn-hero-share-playlist" title="Send Full Playlist">
+                <span class="pl-ytm-circle">${Icons.share(17)}</span>
+                <span class="pl-ytm-label">Send</span>
               </button>
 
               ${isCustomPlaylist ? `
@@ -352,7 +417,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
             ${tracks.length > 0 ? `
               <div class="inline-filter-wrap">
                 ${Icons.search(14)}
-                <input type="text" id="playlist-filter-input" value="${escapeHtml(filterQuery)}" placeholder="${isLikedFolder ? 'Filter liked songs...' : 'Filter songs in playlist...'}" autocomplete="off" />
+                <input type="text" id="playlist-filter-input" value="${escapeHtml(filterQuery)}" placeholder="${isLikedFolder ? 'Filter liked songs...' : isOnRepeatFolder ? 'Filter For You...' : 'Filter songs in playlist...'}" autocomplete="off" />
                 <button type="button" id="btn-clear-pl-filter" style="display: ${filterQuery ? 'inline-flex' : 'none'};" title="Clear filter">
                   ${Icons.close(13)}
                 </button>
@@ -364,9 +429,11 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
           <div class="playlist-track-list page-list-inset">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
               <div class="playlist-section-label" id="playlist-section-heading">TRACKS (${tracks.length})</div>
-              <button type="button" class="inline-text-action" id="btn-inline-add-songs" style="display: ${tracks.length > 0 ? 'inline-flex' : 'none'};">
-                ${isLikedFolder ? '+ Find Songs' : '+ Add Songs'}
-              </button>
+              ${(!isOnRepeatFolder && !isRemotePlaylist) ? `
+                <button type="button" class="inline-text-action" id="btn-inline-add-songs" style="display: ${tracks.length > 0 ? 'inline-flex' : 'none'};">
+                  ${isLikedFolder ? '+ Find Songs' : '+ Add Songs'}
+                </button>
+              ` : ''}
             </div>
             <div id="playlist-track-rows-wrapper" class="flat-track-list">
               ${renderTrackRowsHtml()}
@@ -444,9 +511,15 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
     const playBtn = container.querySelector('#btn-playlist-play-all');
     const stickyPlayBtn = container.querySelector('#btn-sticky-play');
     const shufBtn = container.querySelector('#btn-playlist-shuffle');
+    const saveCopyBtn = container.querySelector('#btn-save-on-repeat-copy');
+    const subEl = container.querySelector('.playlist-editorial-sub');
     if (playBtn) playBtn.disabled = tracks.length === 0;
     if (stickyPlayBtn) stickyPlayBtn.disabled = tracks.length === 0;
     if (shufBtn) shufBtn.disabled = tracks.length === 0;
+    if (saveCopyBtn) saveCopyBtn.disabled = tracks.length === 0;
+    if (isOnRepeatFolder && subEl && playlist.description) {
+      subEl.textContent = playlist.description;
+    }
 
     const rowsWrapper = container.querySelector('#playlist-track-rows-wrapper');
     if (rowsWrapper) {
@@ -534,11 +607,15 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
     bindScrollCollapse();
     container.querySelector('#btn-playlist-back')?.addEventListener('click', onBack);
 
+    const mixQueueOptions = (playlist?.isMixPlaylist || Number(playlist?.crossfadeSec) > 0)
+      ? { mixSession: true, crossfadeSec: Number(playlist.crossfadeSec) > 0 ? Number(playlist.crossfadeSec) : 8 }
+      : {};
+
     const playPlaylistFromStart = () => {
       const queuePool = getFilteredTracks();
       if (queuePool.length > 0) {
         audioEngine.sourceStates.youtube.isShuffle = false;
-        audioEngine.setQueue(queuePool, 0, true, 'youtube');
+        audioEngine.setQueue(queuePool, 0, true, 'youtube', mixQueueOptions);
         if (onOpenPlayer) onOpenPlayer();
       }
     };
@@ -551,7 +628,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
       if (queuePool.length > 0) {
         const randIdx = Math.floor(Math.random() * queuePool.length);
         audioEngine.sourceStates.youtube.isShuffle = true;
-        audioEngine.setQueue(queuePool, randIdx, true, 'youtube');
+        audioEngine.setQueue(queuePool, randIdx, true, 'youtube', mixQueueOptions);
         if (onOpenPlayer) onOpenPlayer();
       }
     });
@@ -660,6 +737,62 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
       }
     };
 
+    const openSharePlaylist = () => {
+      const resolvedCover = playlist.cover || playlist.coverUrl || tracks[0]?.cover || tracks[0]?.thumbnail || '';
+      showShareToFriendModal({
+        type: 'playlist',
+        playlist: {
+          ...playlist,
+          title: playlist.title || (isLikedFolder ? 'Liked Songs' : 'Shared Playlist'),
+          cover: resolvedCover,
+          coverUrl: resolvedCover,
+          tracks
+        }
+      });
+    };
+
+    container.querySelector('#btn-top-share-playlist')?.addEventListener('click', openSharePlaylist);
+    container.querySelector('#btn-hero-share-playlist')?.addEventListener('click', openSharePlaylist);
+
+    container.querySelector('#btn-save-on-repeat-copy')?.addEventListener('click', () => {
+      if (tracks.length === 0) return;
+      const d = new Date();
+      const shortDate = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const newPl = Storage.createPlaylist(
+        `For You • ${shortDate}`,
+        'Saved snapshot from MUSE For You mix'
+      );
+      if (newPl) {
+        Storage.addTracksToPlaylist(newPl.id, tracks);
+        emitToast(`Saved "${newPl.title}" (${tracks.length} songs) to Library`);
+      }
+    });
+
+    container.querySelector('#btn-save-remote-playlist')?.addEventListener('click', () => {
+      if (!isRemotePlaylist || !playlist.browseId) return;
+      const btn = container.querySelector('#btn-save-remote-playlist');
+      const currentlySaved = Storage.isRemotePlaylistSaved(playlist.browseId);
+      if (currentlySaved) {
+        Storage.removeSavedRemotePlaylist(playlist.browseId);
+        if (btn) {
+          btn.classList.remove('is-saved');
+          btn.title = 'Save Playlist to Library';
+          btn.querySelector('.pl-ytm-circle').innerHTML = Icons.plus(18);
+          btn.querySelector('.pl-ytm-label').textContent = 'Save';
+        }
+        emitToast(`Removed "${playlist.title}" from Library`, false);
+      } else {
+        Storage.saveRemotePlaylistToLibrary(playlist, tracks);
+        if (btn) {
+          btn.classList.add('is-saved');
+          btn.title = 'Saved in Your Library';
+          btn.querySelector('.pl-ytm-circle').innerHTML = Icons.check(17);
+          btn.querySelector('.pl-ytm-label').textContent = 'In Library';
+        }
+        emitToast(`Saved "${playlist.title}" to Library`);
+      }
+    });
+
     container.querySelector('#btn-top-add-songs')?.addEventListener('click', openAddSheet);
     container.querySelector('#btn-hero-add-songs')?.addEventListener('click', openAddSheet);
     container.querySelector('#btn-inline-add-songs')?.addEventListener('click', openAddSheet);
@@ -744,7 +877,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
         const clickedTrack = pool.find(t => String(t.id) === String(trackId)) || tracks.find(t => String(t.id) === String(trackId));
         if (clickedTrack) {
           const idx = Math.max(0, pool.findIndex(t => String(t.id) === String(clickedTrack.id)));
-          audioEngine.setQueue(pool.length > 0 ? pool : [clickedTrack], idx, true, 'youtube');
+          audioEngine.setQueue(pool.length > 0 ? pool : [clickedTrack], idx, true, 'youtube', mixQueueOptions);
           if (onOpenPlayer) onOpenPlayer();
         }
       });
@@ -940,16 +1073,67 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
     });
   }
 
-  container.innerHTML = renderFullContent();
-  attachFullEvents();
+  const bindRetryPlaylistBtn = () => {
+    const btn = container.querySelector('#btn-retry-remote-playlist');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      if (btn.classList.contains('is-retrying')) return;
+      btn.classList.add('is-retrying');
+      btn.disabled = true;
+      const lbl = btn.querySelector('span:last-child');
+      if (lbl) lbl.textContent = 'Retrying...';
+      setTimeout(() => {
+        if (container.querySelector('#view-playlist')) loadRemoteTracks();
+      }, 360);
+    });
+  };
 
-  initialLoadTimer = setTimeout(() => {
-    isInitialLoading = false;
+  const loadRemoteTracks = () => {
+    if (!isRemotePlaylist || !playlist.browseId) return;
+    isInitialLoading = true;
     if (container.querySelector('#view-playlist')) {
       container.innerHTML = renderFullContent();
       attachFullEvents();
     }
-  }, 420);
+    homeFeedService.getRemotePlaylistDetails(playlist).then((resolved) => {
+      if (!container.querySelector('#view-playlist')) return;
+      if (resolved) {
+        playlist.title = resolved.title || playlist.title;
+        playlist.curator = resolved.curator || playlist.curator;
+        playlist.description = resolved.description || playlist.description;
+        playlist.cover = resolved.cover || playlist.cover;
+        tracks = [...(resolved.tracks || [])];
+        playlist.tracks = tracks;
+      }
+      isInitialLoading = false;
+      container.innerHTML = renderFullContent();
+      attachFullEvents();
+      bindRetryPlaylistBtn();
+    }).catch(() => {
+      isInitialLoading = false;
+      if (container.querySelector('#view-playlist')) {
+        container.innerHTML = renderFullContent();
+        attachFullEvents();
+        bindRetryPlaylistBtn();
+      }
+    });
+  };
+
+  if (isRemotePlaylist && tracks.length === 0 && playlist.browseId) {
+    loadRemoteTracks();
+  } else {
+    container.innerHTML = renderFullContent();
+    attachFullEvents();
+    bindRetryPlaylistBtn();
+    initialLoadTimer = setTimeout(() => {
+      isInitialLoading = false;
+      if (container.querySelector('#view-playlist')) {
+        container.innerHTML = renderFullContent();
+        attachFullEvents();
+        bindRetryPlaylistBtn();
+      }
+    }, 420);
+  }
 
   const onDownloadComplete = (e) => {
     const trackId = e.detail?.trackId;
@@ -994,7 +1178,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
   });
 
   const onPlaylistsChanged = () => {
-    if (!container.querySelector('#view-playlist') || isLikedFolder) return;
+    if (!container.querySelector('#view-playlist') || isLikedFolder || isOnRepeatFolder) return;
     const latest = Storage.getPlaylists().find(p => p.id === playlist.id);
     if (latest) {
       tracks = [...(latest.tracks || [])];
@@ -1003,9 +1187,16 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
     }
   };
 
+  const onTasteChanged = () => {
+    if (!container.querySelector('#view-playlist') || !isOnRepeatFolder) return;
+    syncTracksFromStorage();
+    updatePlaylistMetaDisplay({ preserveScroll: true });
+  };
+
   window.addEventListener('melo-download-complete', onDownloadComplete);
   window.addEventListener('melo-liked-changed', onLikedChanged);
   window.addEventListener('melo-playlists-changed', onPlaylistsChanged);
+  window.addEventListener('melo-taste-changed', onTasteChanged);
   container._cleanupPlaylist = () => {
     detachScrollCollapse();
     clearTimeout(searchDebounce);
@@ -1014,6 +1205,7 @@ export function renderPlaylistView(container, { playlist, audioEngine, onBack, o
     window.removeEventListener('melo-download-complete', onDownloadComplete);
     window.removeEventListener('melo-liked-changed', onLikedChanged);
     window.removeEventListener('melo-playlists-changed', onPlaylistsChanged);
+    window.removeEventListener('melo-taste-changed', onTasteChanged);
     if (typeof unsubTrack === 'function') unsubTrack();
     if (typeof unsubPlay === 'function') unsubPlay();
   };

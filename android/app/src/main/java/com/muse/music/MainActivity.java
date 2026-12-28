@@ -1,6 +1,9 @@
 package com.muse.music;
 
 import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ContentUris;
 import android.content.Context;
@@ -23,6 +26,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
@@ -50,12 +54,19 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
     public static final int REQUEST_STORAGE_PERMISSION = 102;
+    public static final String SOCIAL_CHANNEL_ID = "muse_social_channel";
     private static MainActivity instance;
     private static volatile boolean jsAudioActive = false;
+    private static volatile boolean appInForeground = false;
+    private static volatile boolean pendingOpenNotifications = false;
+    private static volatile String pendingNotifId = "";
     private BroadcastReceiver screenOffReceiver;
     private volatile boolean awaitingInstallPermission = false;
     private volatile String pendingUpdateApkPath = null;
     private final AtomicBoolean isDownloadingUpdate = new AtomicBoolean(false);
+    private volatile int lastSafeTopDp = 0;
+    private volatile int lastSafeBottomDp = 0;
+    private volatile int lastImeBottomDp = 0;
 
     public static void dispatchUpdateEvent(final JSONObject detail) {
         if (instance != null && instance.getBridge() != null && instance.getBridge().getWebView() != null) {
@@ -106,6 +117,7 @@ public class MainActivity extends BridgeActivity {
         SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
         instance = this;
+        lastSafeTopDp = getFallbackStatusBarTopDp();
 
         // Configure Edge-to-Edge & Light Status/Nav Bar Icons for Ceramic #EBEBE9 Theme
         try {
@@ -119,12 +131,14 @@ public class MainActivity extends BridgeActivity {
             e.printStackTrace();
         }
 
-        // Request POST_NOTIFICATIONS for Android 13+ so Foreground Service & lockscreen controls can display
+        // Request POST_NOTIFICATIONS for Android 13+ so Foreground Service & Push Notifications can display
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 101);
             }
         }
+        ensureSocialNotificationChannel(this);
+        handleNotificationIntent(getIntent());
 
         // Delegate Back button / edge-swipe to WebView UI stack first; minimize to background only at root
         getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
@@ -151,27 +165,14 @@ public class MainActivity extends BridgeActivity {
 
                 // Forward native system bar + IME keyboard insets as CSS variables so edge-to-edge UI never resizes or clips
                 ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
-                    Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
-                    Insets topInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-                    Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-                    float density = getResources().getDisplayMetrics().density;
-                    if (density <= 0) density = 1f;
-                    final int topPx = Math.round(topInsets.top / density);
-                    final int bottomPx = Math.round(sysBars.bottom / density);
-                    final int imeBottomPx = Math.max(0, Math.round((ime.bottom - sysBars.bottom) / density));
-                    v.post(() -> {
-                        try {
-                            String js = "document.documentElement.style.setProperty('--android-safe-top','" + topPx + "px');" +
-                                        "document.documentElement.style.setProperty('--android-safe-bottom','" + bottomPx + "px');" +
-                                        "if(window.__museSyncImeInset){window.__museSyncImeInset(" + imeBottomPx + ");}" +
-                                        "else{window.__musePendingImeRaw=" + imeBottomPx + ";}";
-                            webView.evaluateJavascript(js, null);
-                        } catch (Exception ignored) {}
-                    });
+                    updateSafeInsetsFromWindowInsets(windowInsets);
+                    pushSafeAreaInsetsToWebView();
                     return new WindowInsetsCompat.Builder(windowInsets)
                         .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
                         .build();
                 });
+                ViewCompat.requestApplyInsets(webView);
+                pushSafeAreaInsetsToWebView();
             }
         } catch (Exception e) {
             e.printStackTrace();
@@ -259,14 +260,87 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus && shouldKeepWebViewPlaying()) {
+        if (hasFocus) {
+            refreshSafeAreaInsetsNow();
+        } else if (shouldKeepWebViewPlaying()) {
             scheduleWebViewKeepAlive(true);
         }
     }
 
+    public static void ensureSocialNotificationChannel(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            NotificationManager manager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            NotificationChannel existing = manager.getNotificationChannel(SOCIAL_CHANNEL_ID);
+            if (existing == null) {
+                NotificationChannel channel = new NotificationChannel(
+                    SOCIAL_CHANNEL_ID,
+                    "Shared Music & Friends",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Songs and playlists shared with you on MUSE");
+                channel.enableVibration(true);
+                manager.createNotificationChannel(channel);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void handleNotificationIntent(Intent intent) {
+        if (intent == null) return;
+        try {
+            Bundle extras = intent.getExtras();
+            if (extras == null) return;
+
+            String openView = extras.getString("muse_open_view", "");
+            String action = extras.getString("action", "");
+            String notifId = extras.getString("muse_notif_id", "");
+            if (notifId == null || notifId.isEmpty()) {
+                notifId = extras.getString("notifId", "");
+            }
+
+            boolean shouldOpenNotifs =
+                "notifications".equalsIgnoreCase(openView) ||
+                "open_notifications".equalsIgnoreCase(action) ||
+                (extras.containsKey("google.message_id") && notifId != null && !notifId.isEmpty());
+
+            if (!shouldOpenNotifs) return;
+
+            pendingOpenNotifications = true;
+            pendingNotifId = notifId != null ? notifId : "";
+
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                final String safeId = pendingNotifId.replace("'", "\\'");
+                runOnUiThread(() -> {
+                    try {
+                        String js = "window.dispatchEvent(new CustomEvent('muse-open-notifications', { detail: { notifId: '" + safeId + "' } }));";
+                        getBridge().getWebView().evaluateJavascript(js, null);
+                    } catch (Exception ignored) {}
+                });
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNotificationIntent(intent);
+    }
+
+    @Override
+    public void onPause() {
+        appInForeground = false;
+        super.onPause();
+    }
+
     @Override
     public void onResume() {
+        appInForeground = true;
         super.onResume();
+        refreshSafeAreaInsetsNow();
         scheduleWebViewKeepAlive(true);
         if (awaitingInstallPermission) {
             awaitingInstallPermission = false;
@@ -329,6 +403,93 @@ public class MainActivity extends BridgeActivity {
         super.onStop();
         flushPlaybackSessionToStorage();
         scheduleWebViewKeepAlive(true);
+    }
+
+    private int getFallbackStatusBarTopDp() {
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0) density = 1f;
+        try {
+            if (getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+                return 0;
+            }
+            int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId > 0) {
+                int px = getResources().getDimensionPixelSize(resId);
+                return Math.max(0, Math.round(px / density));
+            }
+        } catch (Exception ignored) {}
+        return 0;
+    }
+
+    private void updateSafeInsetsFromWindowInsets(WindowInsetsCompat windowInsets) {
+        if (windowInsets == null) return;
+        Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+        Insets topInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+        Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0) density = 1f;
+        int topDp = Math.round(topInsets.top / density);
+        if (topDp <= 0) {
+            topDp = getFallbackStatusBarTopDp();
+        }
+        int bottomDp = Math.max(0, Math.round(sysBars.bottom / density));
+        int imeBottomDp = Math.max(0, Math.round((ime.bottom - sysBars.bottom) / density));
+
+        lastSafeTopDp = topDp;
+        lastSafeBottomDp = bottomDp;
+        lastImeBottomDp = imeBottomDp;
+    }
+
+    public void pushSafeAreaInsetsToWebView() {
+        try {
+            if (getBridge() == null || getBridge().getWebView() == null) return;
+            WebView webView = getBridge().getWebView();
+            WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(webView);
+            if (rootInsets == null && getWindow() != null) {
+                rootInsets = ViewCompat.getRootWindowInsets(getWindow().getDecorView());
+            }
+            if (rootInsets != null) {
+                updateSafeInsetsFromWindowInsets(rootInsets);
+            } else if (lastSafeTopDp <= 0) {
+                lastSafeTopDp = getFallbackStatusBarTopDp();
+            }
+
+            final int topDp = lastSafeTopDp;
+            final int bottomDp = lastSafeBottomDp;
+            final int imeBottomDp = lastImeBottomDp;
+            webView.post(() -> {
+                try {
+                    String js = "document.documentElement.style.setProperty('--android-safe-top','" + topDp + "px');" +
+                                "document.documentElement.style.setProperty('--android-safe-bottom','" + bottomDp + "px');" +
+                                "if(window.__museSyncImeInset){window.__museSyncImeInset(" + imeBottomDp + ");}" +
+                                "else{window.__musePendingImeRaw=" + imeBottomDp + ";}";
+                    webView.evaluateJavascript(js, null);
+                } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
+    }
+
+    public void refreshSafeAreaInsetsNow() {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                runOnUiThread(() -> {
+                    try {
+                        ViewCompat.requestApplyInsets(webView);
+                        pushSafeAreaInsetsToWebView();
+                        webView.postDelayed(this::pushSafeAreaInsetsToWebView, 140);
+                        webView.postDelayed(this::pushSafeAreaInsetsToWebView, 450);
+                    } catch (Exception ignored) {}
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public String getSafeAreaInsetsJson() {
+        int topDp = lastSafeTopDp > 0 ? lastSafeTopDp : getFallbackStatusBarTopDp();
+        int bottomDp = Math.max(0, lastSafeBottomDp);
+        int imeDp = Math.max(0, lastImeBottomDp);
+        return "{\"top\":" + topDp + ",\"bottom\":" + bottomDp + ",\"imeBottom\":" + imeDp + "}";
     }
 
     private void keepWebViewAlive() {
@@ -402,6 +563,21 @@ public class MainActivity extends BridgeActivity {
 
         public MusicBridge(Context context) {
             this.context = context;
+        }
+
+        @JavascriptInterface
+        public String getSafeAreaInsetsJson() {
+            if (context instanceof MainActivity) {
+                return ((MainActivity) context).getSafeAreaInsetsJson();
+            }
+            return "{\"top\":0,\"bottom\":0,\"imeBottom\":0}";
+        }
+
+        @JavascriptInterface
+        public void refreshInsets() {
+            if (context instanceof MainActivity) {
+                ((MainActivity) context).refreshSafeAreaInsetsNow();
+            }
         }
 
         @JavascriptInterface
@@ -783,6 +959,115 @@ public class MainActivity extends BridgeActivity {
                 }
             } catch (Exception e) {
                 openAppSettings();
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isAppInForeground() {
+            return appInForeground;
+        }
+
+        @JavascriptInterface
+        public String consumePendingNotificationTap() {
+            if (!pendingOpenNotifications) return "";
+            String id = pendingNotifId != null ? pendingNotifId : "";
+            pendingOpenNotifications = false;
+            pendingNotifId = "";
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("openNotifications", true);
+                obj.put("notifId", id);
+                return obj.toString();
+            } catch (Exception e) {
+                return "{\"openNotifications\":true,\"notifId\":\"\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public void showShareNotification(final String notifId, final String title, final String body, final String subText, final String artworkUrl) {
+            if (appInForeground) return;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        return;
+                    }
+                }
+                ensureSocialNotificationChannel(context);
+                final NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager == null) return;
+
+                Intent launchIntent = new Intent(context, MainActivity.class);
+                launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+                launchIntent.putExtra("muse_open_view", "notifications");
+                launchIntent.putExtra("muse_notif_id", notifId != null ? notifId : "");
+
+                final int reqCode = notifId != null ? (2000 + Math.abs(notifId.hashCode() % 50000)) : 2001;
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    flags |= PendingIntent.FLAG_IMMUTABLE;
+                }
+                final PendingIntent tapPending = PendingIntent.getActivity(context, reqCode, launchIntent, flags);
+
+                final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "New Share on MUSE";
+                final String safeBody = (body != null && !body.trim().isEmpty()) ? body.trim() : "Tap to listen or import in MUSE";
+                final String safeSub = (subText != null && !subText.trim().isEmpty()) ? subText.trim() : "Shared Music";
+
+                new Thread(() -> {
+                    Bitmap artBitmap = null;
+                    if (artworkUrl != null && artworkUrl.startsWith("http")) {
+                        HttpURLConnection conn = null;
+                        try {
+                            URL u = new URL(artworkUrl);
+                            conn = (HttpURLConnection) u.openConnection();
+                            conn.setConnectTimeout(2200);
+                            conn.setReadTimeout(2400);
+                            conn.setInstanceFollowRedirects(true);
+                            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                                try (InputStream is = conn.getInputStream()) {
+                                    Bitmap raw = BitmapFactory.decodeStream(is);
+                                    if (raw != null) {
+                                        int size = Math.min(raw.getWidth(), raw.getHeight());
+                                        int x = Math.max(0, (raw.getWidth() - size) / 2);
+                                        int y = Math.max(0, (raw.getHeight() - size) / 2);
+                                        Bitmap square = Bitmap.createBitmap(raw, x, y, size, size);
+                                        artBitmap = Bitmap.createScaledBitmap(square, 160, 160, true);
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        } finally {
+                            if (conn != null) {
+                                try { conn.disconnect(); } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+
+                    try {
+                        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, SOCIAL_CHANNEL_ID)
+                            .setSmallIcon(R.drawable.ic_stat_muse)
+                            .setColor(0xFF1E7227)
+                            .setSubText(safeSub)
+                            .setContentTitle(safeTitle)
+                            .setContentText(safeBody)
+                            .setStyle(new NotificationCompat.BigTextStyle().setBigContentTitle(safeTitle).bigText(safeBody))
+                            .setPriority(NotificationCompat.PRIORITY_HIGH)
+                            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                            .setGroup("muse_social_shares")
+                            .setAutoCancel(true)
+                            .setContentIntent(tapPending)
+                            .addAction(0, "Open in MUSE", tapPending);
+
+                        if (artBitmap != null) {
+                            builder.setLargeIcon(artBitmap);
+                        }
+
+                        manager.notify(reqCode, builder.build());
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    }
+                }).start();
+            } catch (Exception e) {
+                e.printStackTrace();
             }
         }
 

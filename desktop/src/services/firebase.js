@@ -1,6 +1,6 @@
 // Firebase Client for MUSE PC
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence, indexedDBLocalPersistence } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
 const env = import.meta.env || {};
@@ -28,6 +28,9 @@ try {
       appInstance = getApp();
     }
     authInstance = getAuth(appInstance);
+    setPersistence(authInstance, browserLocalPersistence).catch(() => {
+      setPersistence(authInstance, indexedDBLocalPersistence).catch(() => {});
+    });
     dbInstance = getFirestore(appInstance);
     googleProviderInstance = new GoogleAuthProvider();
     googleProviderInstance.setCustomParameters({ prompt: 'select_account' });

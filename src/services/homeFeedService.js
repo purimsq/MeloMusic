@@ -2,8 +2,9 @@
 import { ARTISTS } from '../data/artists.js';
 import { SAMPLE_TRACKS, DEFAULT_FALLBACK_COVER } from '../data/samples.js';
 import { generateCuratedMixes } from '../data/mixGenerator.js';
-import { musicSearchService } from './musicSearchService.js';
+import { musicSearchService, isCompilationOrMegaMixTrack } from './musicSearchService.js';
 import { Storage } from './storage.js';
+import { tasteEngine } from './tasteEngine.js';
 
 const YT_CLIENT_CONTEXT = {
   client: {
@@ -25,6 +26,8 @@ class HomeFeedService {
     this.artistProfileCache = new Map();
     this.albumCache = new Map();
     this.radioCache = new Map();
+    this.playlistSearchCache = new Map();
+    this.remotePlaylistCache = new Map();
   }
 
   resolveArtistObjects(favoriteArtistIds = []) {
@@ -87,7 +90,7 @@ class HomeFeedService {
     return selected.length > 0 ? selected : ARTISTS.slice(0, 6);
   }
 
-  async postYTMusic(endpoint, body) {
+  async postYTMusic(endpoint, body, { timeoutMs = 6000 } = {}) {
     const payload = {
       context: YT_CLIENT_CONTEXT,
       ...body
@@ -96,7 +99,7 @@ class HomeFeedService {
     // 1. Native Android Java Bridge (zero CORS in APK, exact equivalent to Desktop Electron IPC)
     if (typeof window !== 'undefined' && window.AndroidMusicBridge && typeof window.AndroidMusicBridge.fetchInnerTube === 'function') {
       try {
-        const raw = await new Promise((resolve) => {
+        const bridgePromise = new Promise((resolve) => {
           setTimeout(() => {
             try {
               resolve(window.AndroidMusicBridge.fetchInnerTube(endpoint, JSON.stringify(payload)));
@@ -105,6 +108,8 @@ class HomeFeedService {
             }
           }, 0);
         });
+        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(''), Math.max(timeoutMs + 2500, 9000)));
+        const raw = await Promise.race([bridgePromise, timeoutPromise]);
         if (raw && raw.trim().startsWith('{')) {
           return JSON.parse(raw);
         }
@@ -113,18 +118,35 @@ class HomeFeedService {
       }
     }
 
+    if (this._ytWebProxyMissing) {
+      return null;
+    }
+
     // 2. Local Vite dev server proxy (/yt-music -> music.youtube.com/youtubei/v1)
+    let timerId = null;
     try {
+      const controller = new AbortController();
+      timerId = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(`/yt-music/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: controller.signal
       });
+      clearTimeout(timerId);
+      if (res.status === 404) {
+        this._ytWebProxyMissing = true;
+        return null;
+      }
       if (!res.ok) return null;
       const ct = res.headers.get('content-type') || '';
-      if (!ct.includes('json')) return null;
+      if (!ct.includes('json')) {
+        this._ytWebProxyMissing = true;
+        return null;
+      }
       return await res.json();
     } catch (err) {
+      if (timerId) clearTimeout(timerId);
       return null;
     }
   }
@@ -240,42 +262,100 @@ class HomeFeedService {
 
     const pool = [...SAMPLE_TRACKS, ...generated];
     const quickPicks = dedupeById(spotlightArtist
-      ? [
-          ...pool.filter(t => (t.artist || '').toLowerCase().includes(spotlightArtist.toLowerCase())),
-          ...pool
-        ]
+      ? pool.filter(t => (t.artist || '').toLowerCase().includes(spotlightArtist.toLowerCase()))
       : pool).slice(0, 12);
-    const topHits = dedupeById(focusArtist
-      ? [
-          ...pool.filter(t => (t.artist || '').toLowerCase().includes(focusArtist.toLowerCase())),
-          ...pool
-        ]
-      : [...pool].reverse()).slice(0, 10);
+
+    // Ensure Top Hits matches focusArtist strictly when Focus mode is active, or blends cleanly across user's artists
+    let topHitsSource = [];
+    if (focusArtist) {
+      topHitsSource = pool.filter(t => (t.artist || '').toLowerCase().includes(focusArtist.toLowerCase()));
+    } else {
+      // Interleave selected artists' tracks cleanly rather than reversing onto one artist
+      const artistQueues = artists.map(a =>
+        generated.filter(t => (t.artist || '').toLowerCase().includes((a.name || '').toLowerCase()))
+      );
+      for (let round = 0; round < 4; round++) {
+        artistQueues.forEach(list => {
+          if (list[round]) topHitsSource.push(list[round]);
+        });
+      }
+      topHitsSource.push(...SAMPLE_TRACKS);
+    }
+
+    const topHits = dedupeById(topHitsSource).slice(0, 10);
     const recommendedVideos = pool.slice(0, 8).map(t => ({
       ...t,
       id: `vid-${t.id}`,
-      views: 'Official Music Video'
+      views: t.views || 'Official Music Video'
     }));
 
     return {
-      quickPicks,
-      topHits,
+      quickPicks: quickPicks.length > 0 ? quickPicks : pool.slice(0, 12),
+      topHits: topHits.length > 0 ? topHits : pool.slice(0, 10),
       recommendedVideos,
       curatedMixes: generateCuratedMixes(artists.map(a => a.id)),
-      isSpotlight: Boolean(isSpotlightMode && spotlightArtist),
-      spotlightArtist: isSpotlightMode ? spotlightArtist : null,
-      isFocus: Boolean(isFocusMode && focusArtist),
-      focusArtist: isFocusMode ? focusArtist : null
+      isSpotlight: Boolean(isSpotlightMode && spotlightArtist && quickPicks.length >= 2),
+      spotlightArtist: (isSpotlightMode && spotlightArtist && quickPicks.length >= 2) ? spotlightArtist : null,
+      isFocus: Boolean(isFocusMode && focusArtist && topHits.length >= 2),
+      focusArtist: (isFocusMode && focusArtist && topHits.length >= 2) ? focusArtist : null
     };
   }
 
-  async getHomeFeed(favoriteArtistIds = [], forceRefresh = false, priorityArtists = []) {
+  _filterTracksForArtist(list = [], targetArtist = '') {
+    const clean = String(targetArtist || '').trim().toLowerCase();
+    if (!clean || !Array.isArray(list)) return [];
+    return list.filter((t) =>
+      t && !isCompilationOrMegaMixTrack(t) &&
+      ((t.artist || '').toLowerCase().includes(clean) || (t.title || '').toLowerCase().includes(clean))
+    );
+  }
+
+  _buildCuratedArtistTracks(artists = [], targetArtist = '') {
+    const clean = String(targetArtist || '').trim().toLowerCase();
+    if (!clean) return [];
+    const matchArtist = (artists || []).find((a) => (a?.name || '').toLowerCase() === clean || (a?.name || '').toLowerCase().includes(clean));
+    if (!matchArtist || !Array.isArray(matchArtist.topSongs)) return [];
+    return matchArtist.topSongs.map((song, idx) => ({
+      id: `fav-track-${matchArtist.id}-${idx}`,
+      title: String(song).toUpperCase(),
+      artist: matchArtist.name,
+      album: `${matchArtist.name} Essentials`,
+      duration: 195 + (idx * 14),
+      durationFormatted: this.formatSec(195 + (idx * 14)),
+      cover: matchArtist.photo || DEFAULT_FALLBACK_COVER,
+      needsResolution: true
+    }));
+  }
+
+  async getHomeFeed(favoriteArtistIds = [], forceRefresh = false, priorityArtists = [], { onSectionReady } = {}) {
     const artists = this.resolveArtistObjects(favoriteArtistIds);
     const rawNames = artists.map(a => a?.name).filter(Boolean);
-    const artistNames = rawNames.length > 0 ? rawNames : ['Drake', 'The Weeknd', 'Billie Eilish', 'Taylor Swift', 'Travis Scott'];
-    const priorityNames = (priorityArtists || [])
+    const baseArtistNames = rawNames.length > 0 ? rawNames : ['Drake', 'The Weeknd', 'Billie Eilish', 'Taylor Swift', 'Travis Scott'];
+    const explicitPriority = (priorityArtists || [])
       .map(a => (typeof a === 'string' ? a : a?.name))
       .filter(Boolean);
+    const learnedPriority = tasteEngine.getDynamicPriorityArtists(3, { minConfidence: true });
+
+    // Respect onboarding selection order for Spotlight/Focus; let confident learned taste harmonize gently in Quick Picks
+    const priorityNames = [];
+    const seenPriority = new Set();
+    [...explicitPriority, ...learnedPriority].forEach((n) => {
+      const lower = n.trim().toLowerCase();
+      if (lower && !seenPriority.has(lower)) {
+        seenPriority.add(lower);
+        priorityNames.push(n.trim());
+      }
+    });
+
+    const artistNames = [...baseArtistNames];
+    const seenArtists = new Set(artistNames.map(n => n.toLowerCase()));
+    priorityNames.forEach((n) => {
+      const lower = n.toLowerCase();
+      if (!seenArtists.has(lower) && artistNames.length < 10) {
+        seenArtists.add(lower);
+        artistNames.push(n);
+      }
+    });
 
     const baseKey = artists.map(a => a.id).join('|');
     const key = `${baseKey}_${priorityNames.join('|')}`;
@@ -291,18 +371,19 @@ class HomeFeedService {
     const fallback = this.buildOfflineFallbackFeed(artists, { skipSpotlightRoll: true });
 
     try {
-      // Exact Desktop 70/30 probability for Spotlight Mode & Today's Focus Mode
-      const isSpotlightMode = (priorityNames.length > 0 ? Math.random() < 0.50 : Math.random() < 0.30) && artistNames.length > 0;
+      // Harmonized 30% Spotlight (Section A) + 30% Focus (Section B) seeded from user's selected artists
+      const spotlightPool = baseArtistNames.length > 0 ? baseArtistNames : artistNames;
+      const isSpotlightMode = Math.random() < 0.30 && spotlightPool.length > 0;
       const spotlightArtist = isSpotlightMode
-        ? (priorityNames.length > 0 && Math.random() < 0.65 ? priorityNames[0] : this.getNextSpotlightArtist(artistNames))
+        ? this.getNextSpotlightArtist(spotlightPool)
         : null;
 
-      const isFocusMode = Math.random() < 0.30 && artistNames.length > 0;
-      const focusArtist = isFocusMode ? this.getNextFocusArtist(artistNames, spotlightArtist) : null;
+      const isFocusMode = Math.random() < 0.30 && spotlightPool.length > 0;
+      let focusArtist = isFocusMode ? this.getNextFocusArtist(spotlightPool, spotlightArtist) : null;
 
       const remainingForHits = artistNames.filter(name => name !== spotlightArtist);
       const shuffledHits = [...remainingForHits].sort(() => Math.random() - 0.5);
-      const topHitArtist = isFocusMode
+      const topHitArtist = (isFocusMode && focusArtist)
         ? focusArtist
         : (shuffledHits[0] || artistNames[0] || 'The Weeknd');
 
@@ -313,93 +394,236 @@ class HomeFeedService {
       let quickPicks = [];
       let topHits = [];
       let videos = [];
+      let spotlightActive = Boolean(isSpotlightMode && spotlightArtist);
+      let focusActive = Boolean(isFocusMode && focusArtist);
 
-      if (isSpotlightMode) {
-        const [qpRes, hitsRes, vidsRes] = await Promise.all([
-          this._searchFeedTracks(`${spotlightArtist} popular hits`).catch(() => []),
-          this._searchFeedTracks(`${topHitArtist} top tracks official`).catch(() => []),
-          this._searchFeedTracks(`${videoArtist} official music video`, 'videos').catch(() => [])
-        ]);
-        const isPlayableTrack = (t) => t && (!t.type || t.type === 'Song' || t.type === 'Video');
-        quickPicks = (qpRes || []).filter(isPlayableTrack);
-        topHits = (hitsRes || []).filter(isPlayableTrack);
-        videos = vidsRes || [];
-      } else {
-        // Mode A: Diverse Multi-Artist Blend for Quick Picks (Desktop youtubeMusicService parity)
-        const prioritySet = new Set(priorityNames.map(n => n.toLowerCase()));
-        const priorityInList = artistNames.filter(n => prioritySet.has(n.toLowerCase()));
-        const otherArtists = artistNames.filter(n => !prioritySet.has(n.toLowerCase())).sort(() => Math.random() - 0.5);
-        const blendArtists = [...priorityInList, ...otherArtists].slice(0, Math.min(5, artistNames.length));
+      let liveNetworkHits = 0;
 
-        const [qpResults, hitsRes, vidsRes] = await Promise.all([
-          Promise.all(blendArtists.map(name => this._searchFeedTracks(`${name} popular hits`).catch(() => []))),
-          this._searchFeedTracks(`${topHitArtist} top tracks official`).catch(() => []),
-          this._searchFeedTracks(`${videoArtist} official music video`, 'videos').catch(() => [])
-        ]);
-        const isPlayableTrack = (t) => t && (!t.type || t.type === 'Song' || t.type === 'Video');
-
-        const combinedPicks = [];
-        const maxPerArtist = 3;
-        for (let i = 0; i < maxPerArtist; i++) {
-          qpResults.forEach(rawList => {
-            const list = (rawList || []).filter(isPlayableTrack);
-            if (list && list[i] && !combinedPicks.some(x => (x.videoId && x.videoId === list[i].videoId) || x.id === list[i].id)) {
-              combinedPicks.push(list[i]);
-            }
-          });
+      const notifySection = (section, payload) => {
+        if (typeof onSectionReady === 'function') {
+          try { onSectionReady(section, payload); } catch {}
         }
-        qpResults.forEach(rawList => {
-          const list = (rawList || []).filter(isPlayableTrack);
-          if (list) {
-            list.slice(maxPerArtist).forEach(t => {
-              if (combinedPicks.length < 24 && !combinedPicks.some(x => (x.videoId && x.videoId === t.videoId) || x.id === t.id)) {
-                combinedPicks.push(t);
+      };
+
+      const isPlayableTrack = (t) => t && !isCompilationOrMegaMixTrack(t) && (!t.type || t.type === 'Song' || t.type === 'Video');
+
+      if (spotlightActive) {
+        const qpTask = this._searchFeedTracks(`${spotlightArtist} official songs`, 'songs')
+          .catch(() => [])
+          .then((qpRes) => {
+            if (Array.isArray(qpRes) && qpRes.length > 0) liveNetworkHits += qpRes.length;
+            const strictQp = this._filterTracksForArtist((qpRes || []).filter(isPlayableTrack), spotlightArtist);
+            const built = strictQp.length >= 4
+              ? strictQp
+              : (strictQp.length > 0 ? [...strictQp, ...this._buildCuratedArtistTracks(artists, spotlightArtist)] : []);
+            if (built.length >= 2) {
+              notifySection('quickPicks', {
+                tracks: built.slice(0, 16),
+                isSpotlight: true,
+                spotlightArtist
+              });
+            }
+            return built;
+          });
+
+        const hitsTask = this._searchFeedTracks(focusActive ? `${topHitArtist} official songs` : `${topHitArtist} top tracks official`, 'songs')
+          .catch(() => [])
+          .then((hitsRes) => {
+            if (Array.isArray(hitsRes) && hitsRes.length > 0) liveNetworkHits += hitsRes.length;
+            let built;
+            if (focusActive) {
+              const strictHits = this._filterTracksForArtist((hitsRes || []).filter(isPlayableTrack), focusArtist);
+              built = strictHits.length >= 4
+                ? strictHits
+                : (strictHits.length > 0 ? [...strictHits, ...this._buildCuratedArtistTracks(artists, focusArtist)] : []);
+            } else {
+              built = (hitsRes || []).filter(isPlayableTrack);
+            }
+            if (built.length >= 2) {
+              notifySection('topHits', {
+                tracks: built.slice(0, 16),
+                isFocus: focusActive,
+                focusArtist: focusActive ? focusArtist : null
+              });
+            }
+            return built;
+          });
+
+        const vidsTask = this._searchFeedTracks(`${videoArtist} official music video`, 'videos')
+          .catch(() => [])
+          .then((vidsRes) => {
+            if (Array.isArray(vidsRes) && vidsRes.length > 0) liveNetworkHits += vidsRes.length;
+            const built = (vidsRes || []).slice(0, 10).map(t => ({
+              ...t,
+              id: t.videoId ? `yt-${t.videoId}` : (t.id?.startsWith('vid-') ? t.id : `vid-${t.id}`),
+              views: t.views || 'Official Video'
+            }));
+            if (built.length > 0) {
+              notifySection('recommendedVideos', { tracks: built });
+            }
+            return vidsRes || [];
+          });
+
+        [quickPicks, topHits, videos] = await Promise.all([qpTask, hitsTask, vidsTask]);
+      } else {
+        // Mode A: Harmonious multi-artist Quick Picks while reserving Section B cleanly for Focus if active
+        const focusLower = focusActive && focusArtist ? focusArtist.toLowerCase() : '';
+        const prioritySet = new Set(priorityNames.map(n => n.toLowerCase()));
+        const qpPoolNames = artistNames.filter(n => !focusLower || n.toLowerCase() !== focusLower);
+        const candidatesPool = qpPoolNames.length > 0 ? qpPoolNames : artistNames;
+        const priorityInList = candidatesPool.filter(n => prioritySet.has(n.toLowerCase()));
+        const otherArtists = candidatesPool.filter(n => !prioritySet.has(n.toLowerCase())).sort(() => Math.random() - 0.5);
+        const blendArtists = [...otherArtists.slice(0, 3), ...priorityInList].slice(0, Math.min(5, candidatesPool.length));
+
+        const qpTask = Promise.all(
+          blendArtists.map(name => this._searchFeedTracks(`${name} popular hits`, 'songs').catch(() => []))
+        ).then((qpResults) => {
+          const combinedPicks = [];
+          const maxPerArtist = 3;
+          for (let i = 0; i < maxPerArtist; i++) {
+            qpResults.forEach(rawList => {
+              if (Array.isArray(rawList) && rawList.length > 0) liveNetworkHits += rawList.length;
+              const list = (rawList || []).filter(isPlayableTrack);
+              if (list && list[i] && !combinedPicks.some(x => (x.videoId && x.videoId === list[i].videoId) || x.id === list[i].id)) {
+                combinedPicks.push(list[i]);
               }
             });
           }
+          qpResults.forEach(rawList => {
+            const list = (rawList || []).filter(isPlayableTrack);
+            if (list) {
+              list.slice(maxPerArtist).forEach(t => {
+                if (combinedPicks.length < 24 && !combinedPicks.some(x => (x.videoId && x.videoId === t.videoId) || x.id === t.id)) {
+                  combinedPicks.push(t);
+                }
+              });
+            }
+          });
+          let ranked = tasteEngine.rankAndDiversifyCandidates(combinedPicks, {});
+          if (ranked.length < 6) {
+            ranked = combinedPicks.sort(() => Math.random() - 0.5);
+          }
+          if (ranked.length >= 2) {
+            notifySection('quickPicks', {
+              tracks: ranked.slice(0, 16),
+              isSpotlight: false,
+              spotlightArtist: null
+            });
+          }
+          return ranked;
         });
 
-        if (priorityInList.length > 0) {
-          const priorityTracks = combinedPicks.filter(t =>
-            priorityInList.some(pName => (t.artist || '').toLowerCase().includes(pName.toLowerCase()))
-          );
-          const otherTracks = combinedPicks
-            .filter(t => !priorityInList.some(pName => (t.artist || '').toLowerCase().includes(pName.toLowerCase())))
-            .sort(() => Math.random() - 0.5);
-          quickPicks = [...priorityTracks, ...otherTracks];
-        } else {
-          quickPicks = combinedPicks.sort(() => Math.random() - 0.5);
-        }
+        const hitsTask = this._searchFeedTracks(focusActive ? `${topHitArtist} official songs` : `${topHitArtist} top tracks official`, 'songs')
+          .catch(() => [])
+          .then((hitsRes) => {
+            if (Array.isArray(hitsRes) && hitsRes.length > 0) liveNetworkHits += hitsRes.length;
+            let built;
+            if (focusActive) {
+              const strictHits = this._filterTracksForArtist((hitsRes || []).filter(isPlayableTrack), focusArtist);
+              built = strictHits.length >= 4
+                ? strictHits
+                : (strictHits.length > 0 ? [...strictHits, ...this._buildCuratedArtistTracks(artists, focusArtist)] : []);
+            } else {
+              built = (hitsRes || []).filter(isPlayableTrack);
+            }
+            if (built.length >= 2) {
+              notifySection('topHits', {
+                tracks: built.slice(0, 16),
+                isFocus: focusActive,
+                focusArtist: focusActive ? focusArtist : null
+              });
+            }
+            return built;
+          });
 
-        topHits = (hitsRes || []).filter(isPlayableTrack);
-        videos = vidsRes || [];
+        const vidsTask = this._searchFeedTracks(`${videoArtist} official music video`, 'videos')
+          .catch(() => [])
+          .then((vidsRes) => {
+            if (Array.isArray(vidsRes) && vidsRes.length > 0) liveNetworkHits += vidsRes.length;
+            const built = (vidsRes || []).slice(0, 10).map(t => ({
+              ...t,
+              id: t.videoId ? `yt-${t.videoId}` : (t.id?.startsWith('vid-') ? t.id : `vid-${t.id}`),
+              views: t.views || 'Official Video'
+            }));
+            if (built.length > 0) {
+              notifySection('recommendedVideos', { tracks: built });
+            }
+            return vidsRes || [];
+          });
+
+        [quickPicks, topHits, videos] = await Promise.all([qpTask, hitsTask, vidsTask]);
+      }
+
+      // Guarantee Spotlight and Focus headings NEVER disagree with the cards shown beneath them
+      if (spotlightActive && quickPicks.length < 3) {
+        spotlightActive = false;
+      }
+      if (focusActive) {
+        const verifiedFocus = this._filterTracksForArtist(topHits, focusArtist);
+        if (verifiedFocus.length > 0 && verifiedFocus.length < 3) {
+          const focusFallback = this._buildCuratedArtistTracks(artists, focusArtist);
+          topHits = [...verifiedFocus, ...focusFallback];
+        } else {
+          topHits = verifiedFocus;
+        }
+        if (topHits.length < 2) {
+          focusActive = false;
+          focusArtist = null;
+        }
       }
 
       if (!quickPicks || quickPicks.length === 0) {
-        quickPicks = await this._searchFeedTracks('top global billboard hits').catch(() => []);
+        quickPicks = await this._searchFeedTracks('top global billboard hits', 'songs').catch(() => []);
+        if (quickPicks.length > 0) liveNetworkHits += quickPicks.length;
       }
       if (!topHits || topHits.length === 0) {
-        topHits = await this._searchFeedTracks('trending music hits official').catch(() => []);
+        topHits = await this._searchFeedTracks('trending music hits official', 'songs').catch(() => []);
+        if (topHits.length > 0) liveNetworkHits += topHits.length;
       }
       if (!videos || videos.length === 0) {
-        videos = await this._searchFeedTracks('trending official music videos').catch(() => []);
+        videos = await this._searchFeedTracks('trending official music videos', 'videos').catch(() => []);
+        if (videos.length > 0) liveNetworkHits += videos.length;
       }
 
-      const finalVideos = (videos.length > 0 ? videos : fallback.recommendedVideos).slice(0, 10).map(t => ({
+      const finalLiveQp = (quickPicks || []).filter(isPlayableTrack);
+      const finalLiveHits = (topHits || []).filter(isPlayableTrack);
+      const finalLiveVids = (videos || []).filter(Boolean);
+      const hasAnyLiveTracks =
+        liveNetworkHits > 0 &&
+        (finalLiveQp.length > 0 || finalLiveHits.length > 0 || finalLiveVids.length > 0);
+
+      if (!hasAnyLiveTracks) {
+        return {
+          quickPicks: [],
+          topHits: [],
+          recommendedVideos: [],
+          curatedMixes: fallback.curatedMixes,
+          isSpotlight: false,
+          spotlightArtist: null,
+          isFocus: false,
+          focusArtist: null,
+          isLive: false,
+          networkError: true
+        };
+      }
+
+      const finalVideos = (finalLiveVids.length > 0 ? finalLiveVids : fallback.recommendedVideos).slice(0, 10).map(t => ({
         ...t,
         id: t.videoId ? `yt-${t.videoId}` : (t.id?.startsWith('vid-') ? t.id : `vid-${t.id}`),
         views: t.views || 'Official Video'
       }));
 
       const feed = {
-        quickPicks: (quickPicks.length >= 4 ? quickPicks : fallback.quickPicks).slice(0, 16),
-        topHits: (topHits.length >= 4 ? topHits : fallback.topHits).slice(0, 16),
+        quickPicks: (finalLiveQp.length >= 2 ? finalLiveQp : fallback.quickPicks).slice(0, 16),
+        topHits: (finalLiveHits.length >= 2 ? finalLiveHits : (focusActive ? finalLiveHits : fallback.topHits)).slice(0, 16),
         recommendedVideos: finalVideos,
         curatedMixes: fallback.curatedMixes,
-        isSpotlight: Boolean(isSpotlightMode && spotlightArtist),
-        spotlightArtist: isSpotlightMode ? spotlightArtist : null,
-        isFocus: Boolean(isFocusMode && focusArtist),
-        focusArtist: isFocusMode ? focusArtist : null
+        isSpotlight: Boolean(spotlightActive && spotlightArtist),
+        spotlightArtist: spotlightActive ? spotlightArtist : null,
+        isFocus: Boolean(focusActive && focusArtist),
+        focusArtist: focusActive ? focusArtist : null,
+        isLive: true,
+        networkError: false
       };
 
       this.cachedFeed = feed;
@@ -407,7 +631,18 @@ class HomeFeedService {
       this.cachedBaseKey = baseKey;
       return feed;
     } catch (e) {
-      return fallback;
+      return {
+        quickPicks: [],
+        topHits: [],
+        recommendedVideos: [],
+        curatedMixes: fallback.curatedMixes,
+        isSpotlight: false,
+        spotlightArtist: null,
+        isFocus: false,
+        focusArtist: null,
+        isLive: false,
+        networkError: true
+      };
     }
   }
 
@@ -1010,7 +1245,7 @@ class HomeFeedService {
         const thumbs = item.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
         const highestThumb = thumbs.slice(-1)[0]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
-        items.push({
+        const parsedItem = {
           id: `yt-${videoId}`,
           videoId,
           youtubeId: videoId,
@@ -1023,11 +1258,243 @@ class HomeFeedService {
           videoThumbnail: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
           type,
           views: views || (type === 'Video' ? 'Music Video' : '')
+        };
+        if (isCompilationOrMegaMixTrack(parsedItem)) return;
+        items.push(parsedItem);
+      });
+    });
+
+    return items;
+  }
+
+  _extractPlaylistSearchItems(data, sourceKind = 'Community') {
+    const items = [];
+    if (!data) return items;
+    const sections =
+      data.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+
+    sections.forEach((sec) => {
+      const list = sec.musicShelfRenderer?.contents || sec.itemSectionRenderer?.contents || [];
+      list.forEach((wrapper) => {
+        const r = wrapper?.musicResponsiveListItemRenderer;
+        if (!r) return;
+        const flexCols = r.flexColumns || [];
+        const f0 = flexCols[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+        const f1 = flexCols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+        const title = f0.map((x) => x.text).join('').trim();
+        const subRaw = f1.map((x) => x.text).join('').trim();
+        const browseId =
+          r.navigationEndpoint?.browseEndpoint?.browseId ||
+          f0[0]?.navigationEndpoint?.browseEndpoint?.browseId ||
+          '';
+
+        if (!title || !browseId || (!browseId.startsWith('VL') && !browseId.startsWith('PL') && !browseId.startsWith('RD'))) {
+          return;
+        }
+
+        const thumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        const cover = thumbs.slice(-1)[0]?.url || DEFAULT_FALLBACK_COVER;
+        const subParts = subRaw.split('•').map((s) => s.trim()).filter(Boolean);
+        let curator = sourceKind === 'Featured' ? 'YouTube Music' : 'Community Playlist';
+        let statsText = '';
+
+        subParts.forEach((part) => {
+          if (/^playlist$/i.test(part)) return;
+          if (/\b(?:songs?|tracks?|views?|plays?)\b/i.test(part)) {
+            statsText = statsText ? `${statsText} • ${part}` : part;
+          } else if (!statsText && curator === 'Community Playlist') {
+            curator = part;
+          } else if (!curator || curator === 'YouTube Music') {
+            curator = part;
+          }
+        });
+
+        items.push({
+          id: browseId,
+          browseId,
+          title,
+          curator,
+          subtitle: subRaw || `${curator}${statsText ? ` • ${statsText}` : ''}`,
+          trackCountText: statsText,
+          cover,
+          type: 'Playlist',
+          isRemotePlaylist: true,
+          tracks: []
         });
       });
     });
 
     return items;
+  }
+
+  /**
+   * Search official Featured + Community playlists on YouTube Music
+   */
+  async searchPlaylists(query, { quickMode = false } = {}) {
+    const trimmed = (query || '').trim();
+    if (!trimmed) return [];
+
+    const cacheKey = `${trimmed.toLowerCase()}__${quickMode ? 'q' : 'full'}`;
+    if (this.playlistSearchCache.has(cacheKey)) {
+      return this.playlistSearchCache.get(cacheKey);
+    }
+
+    const YT_FEATURED_PL_PARAM = 'EgeKAQQoADgBagwQDhAKEAMQBBAJEAo=';
+    const YT_COMMUNITY_PL_PARAM = 'EgeKAQQoAEAB';
+
+    if (quickMode) {
+      const commData = await this.postYTMusic('search', { query: trimmed, params: YT_COMMUNITY_PL_PARAM }, { timeoutMs: 4500 }).catch(() => null);
+      const community = this._extractPlaylistSearchItems(commData, 'Community');
+      if (community.length > 0) {
+        this.playlistSearchCache.set(cacheKey, community);
+      }
+      return community;
+    }
+
+    const [featData, commData] = await Promise.all([
+      this.postYTMusic('search', { query: trimmed, params: YT_FEATURED_PL_PARAM }).catch(() => null),
+      this.postYTMusic('search', { query: trimmed, params: YT_COMMUNITY_PL_PARAM }).catch(() => null)
+    ]);
+
+    const featured = this._extractPlaylistSearchItems(featData, 'Featured');
+    const community = this._extractPlaylistSearchItems(commData, 'Community');
+
+    const merged = [];
+    const seen = new Set();
+    [...featured, ...community].forEach((pl) => {
+      if (!pl.browseId || seen.has(pl.browseId)) return;
+      seen.add(pl.browseId);
+      merged.push(pl);
+    });
+
+    if (merged.length > 0) {
+      this.playlistSearchCache.set(cacheKey, merged);
+    }
+    return merged;
+  }
+
+  /**
+   * Fetches full tracks + metadata for a searched YouTube Music playlist (Featured or Community)
+   */
+  async getRemotePlaylistDetails(playlistOrBrowseId) {
+    const rawId = typeof playlistOrBrowseId === 'string'
+      ? playlistOrBrowseId
+      : (playlistOrBrowseId?.browseId || playlistOrBrowseId?.id || '');
+    if (!rawId) return null;
+
+    const browseId = rawId.startsWith('PL') && !rawId.startsWith('VL') ? `VL${rawId}` : rawId;
+    const cacheKey = browseId.toLowerCase();
+    if (this.remotePlaylistCache.has(cacheKey)) {
+      return this.remotePlaylistCache.get(cacheKey);
+    }
+
+    const hint = typeof playlistOrBrowseId === 'object' ? playlistOrBrowseId : {};
+    const data = await this.postYTMusic('browse', { browseId }).catch(() => null);
+
+    let title = hint.title || 'Playlist';
+    let curator = hint.curator || 'YouTube Music';
+    let description = hint.description || hint.subtitle || '';
+    let cover = hint.cover || DEFAULT_FALLBACK_COVER;
+    let tracks = [];
+
+    if (data) {
+      const twoCol = data?.contents?.twoColumnBrowseResultsRenderer;
+      const header =
+        twoCol?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents?.[0]?.musicResponsiveHeaderRenderer ||
+        data?.header?.musicDetailHeaderRenderer ||
+        data?.header?.musicEditablePlaylistDetailHeaderRenderer?.header?.musicResponsiveHeaderRenderer;
+
+      if (header) {
+        title = header.title?.runs?.map((r) => r.text).join('').trim() || title;
+        const strapline = header.straplineTextOne?.runs?.map((r) => r.text).join('').trim();
+        const subText = header.subtitle?.runs?.map((r) => r.text).join('').trim();
+        const descText =
+          header.description?.musicDescriptionShelfRenderer?.description?.runs?.map((r) => r.text).join('').trim() ||
+          header.description?.runs?.map((r) => r.text).join('').trim();
+        if (strapline) curator = strapline;
+        if (descText) description = descText;
+        else if (subText && !description) description = subText;
+        const thumbs =
+          header.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ||
+          header.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails ||
+          [];
+        if (thumbs.length > 0) {
+          cover = thumbs.slice(-1)[0].url || cover;
+        }
+      }
+
+      const shelf =
+        twoCol?.secondaryContents?.sectionListRenderer?.contents?.[0]?.musicPlaylistShelfRenderer ||
+        twoCol?.secondaryContents?.sectionListRenderer?.contents?.[0]?.musicShelfRenderer ||
+        data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents?.[0]?.musicPlaylistShelfRenderer ||
+        data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents?.[0]?.musicShelfRenderer;
+
+      const list = shelf?.contents || [];
+      const seenVids = new Set();
+
+      list.forEach((wrapper, idx) => {
+        const r = wrapper?.musicResponsiveListItemRenderer;
+        if (!r) return;
+        const flexCols = r.flexColumns || [];
+        const f0 = flexCols[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+        const tTitle = f0.map((x) => x.text).join('').trim();
+        const playBtn = r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer;
+        const vid =
+          r.playlistItemData?.videoId ||
+          playBtn?.playNavigationEndpoint?.watchEndpoint?.videoId ||
+          f0[0]?.navigationEndpoint?.watchEndpoint?.videoId ||
+          r.navigationEndpoint?.watchEndpoint?.videoId;
+
+        if (!tTitle || !vid || seenVids.has(vid)) return;
+
+        const rawArtistText = flexCols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.map((x) => x.text).join('').trim() || '';
+        const cleanArtistParts = rawArtistText
+          .split('•')
+          .map((s) => s.trim())
+          .filter((part) => part && !this._parseDurationSeconds(part) && !/\b(?:views|plays)\b/i.test(part) && !/^\d+(?:\.\d+)?[KMB]?$/i.test(part));
+        const artistRun = cleanArtistParts[0] || rawArtistText;
+        const albumRun = flexCols[2]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.map((x) => x.text).join('').trim();
+        let durFormatted = r.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.map((x) => x.text).join('').trim() || '';
+        if (!this._parseDurationSeconds(durFormatted)) durFormatted = '';
+        const durSec = this._parseDurationSeconds(durFormatted) || 210;
+
+        const tThumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        const tCover = tThumbs.slice(-1)[0]?.url || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+        const trackObj = {
+          id: `yt-${vid}`,
+          videoId: vid,
+          youtubeId: vid,
+          title: tTitle,
+          artist: artistRun || curator || 'Featured Artist',
+          album: albumRun || title,
+          duration: durSec,
+          durationFormatted: durFormatted || this.formatSec(durSec),
+          cover: tCover,
+          videoThumbnail: `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`,
+          type: 'Song'
+        };
+        if (isCompilationOrMegaMixTrack(trackObj)) return;
+        seenVids.add(vid);
+        tracks.push(trackObj);
+      });
+    }
+
+    const result = {
+      id: browseId,
+      browseId,
+      title,
+      curator,
+      description: description || `${curator} • Playlist on MUSE`,
+      cover,
+      tracks,
+      isRemotePlaylist: true
+    };
+
+    if (tracks.length > 0) {
+      this.remotePlaylistCache.set(cacheKey, result);
+    }
+    return result;
   }
 
   /**
@@ -1040,7 +1507,7 @@ class HomeFeedService {
 
     const cacheKey = `${trimmed}_${filter}`.toLowerCase();
     if (this.searchCache.has(cacheKey)) {
-      return this.searchCache.get(cacheKey);
+      return tasteEngine.rankSearchResults(this.searchCache.get(cacheKey), trimmed, filter);
     }
 
     const YT_SONGS_PARAM = 'EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D';
@@ -1054,16 +1521,18 @@ class HomeFeedService {
     } else if (filter === 'videos') {
       primaryData = await this.postYTMusic('search', { query: trimmed, params: YT_VIDEOS_PARAM });
     } else {
-      [primaryData, songsData] = await Promise.all([
-        this.postYTMusic('search', { query: trimmed }),
-        this.postYTMusic('search', { query: trimmed, params: YT_SONGS_PARAM })
-      ]);
+      primaryData = await this.postYTMusic('search', { query: trimmed });
     }
 
-    const songItems = songsData ? this._extractSearchItems(songsData, { defaultType: 'Song' }) : [];
+    let songItems = songsData ? this._extractSearchItems(songsData, { defaultType: 'Song' }) : [];
     const primaryItems = primaryData
       ? this._extractSearchItems(primaryData, { defaultType: filter === 'videos' ? 'Video' : 'Song' })
       : [];
+
+    if (filter === 'all' && primaryItems.length < 6) {
+      songsData = await this.postYTMusic('search', { query: trimmed, params: YT_SONGS_PARAM });
+      songItems = songsData ? this._extractSearchItems(songsData, { defaultType: 'Song' }) : [];
+    }
 
     const songMetaById = new Map();
     songItems.forEach((s) => {
@@ -1097,46 +1566,46 @@ class HomeFeedService {
       }
     }
 
-    // Fallback to iTunes worldwide search when InnerTube returns sparse hits or misses any song durations
-    const needsDurationEnrich = results.some(r => !r.durationFormatted || !r.duration);
-    if (results.length === 0 || needsDurationEnrich) {
+    // Fallback to iTunes worldwide search ONLY when InnerTube returned 0 hits (avoids iTunes 429 throttling)
+    if (results.length === 0) {
       const itunesHits = await musicSearchService.search(trimmed).catch(() => []);
-      if (results.length === 0) {
-        itunesHits.forEach((t) => {
-          results.push({
-            ...t,
-            durationFormatted: t.duration > 0 ? this.formatSec(t.duration) : '',
-            type: 'Song',
-            views: ''
-          });
+      itunesHits.forEach((t) => {
+        results.push({
+          ...t,
+          durationFormatted: t.duration > 0 ? this.formatSec(t.duration) : '',
+          type: 'Song',
+          views: ''
         });
-      } else if (itunesHits.length > 0) {
-        const normalizeText = (v) => String(v || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-        for (let i = 0; i < results.length; i++) {
-          const r = results[i];
-          if (r.durationFormatted && r.duration > 0) continue;
-          const rTitle = normalizeText(r.title);
-          const rArtist = normalizeText(r.artist);
-          const match = itunesHits.find((it) => {
-            const itTitle = normalizeText(it.title);
-            const itArtist = normalizeText(it.artist);
-            const titleMatch = itTitle === rTitle || itTitle.includes(rTitle) || rTitle.includes(itTitle);
-            const artistMatch = !rArtist || rArtist === 'featured artist' || itArtist.includes(rArtist) || rArtist.includes(itArtist);
-            return titleMatch && artistMatch && it.duration > 0;
-          }) || (i < 3 ? itunesHits.find(it => normalizeText(it.title) === rTitle && it.duration > 0) : null);
+      });
+    }
 
-          if (match && match.duration > 0) {
-            r.duration = match.duration;
-            r.durationFormatted = this.formatSec(match.duration);
-          }
-        }
+    // Clean deduplication: prefer official studio Songs over unofficial lyric/slowed/nightcore uploads
+    const deduped = [];
+    const seenNormalized = new Set();
+    const isUnofficialEdit = (title = '') => /\b(?:slowed|reverb|nightcore|sped\s*up|lyrics?\s*video|8d\s*audio)\b/i.test(title);
+    const ordered = [...results].sort((a, b) => {
+      if (filter === 'songs') {
+        const aUn = isUnofficialEdit(a.title) ? 1 : 0;
+        const bUn = isUnofficialEdit(b.title) ? 1 : 0;
+        if (aUn !== bUn) return aUn - bUn;
       }
-    }
+      return 0;
+    });
 
-    if (results.length > 0) {
-      this.searchCache.set(cacheKey, results);
+    ordered.forEach((item) => {
+      if (isCompilationOrMegaMixTrack(item)) return;
+      const normTitle = String(item.title || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+      const normArt = String(item.artist || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const sig = `${normTitle}__${normArt}__${item.type || 'Song'}`;
+      if (normTitle && seenNormalized.has(sig) && isUnofficialEdit(item.title)) return;
+      if (normTitle) seenNormalized.add(sig);
+      deduped.push(item);
+    });
+
+    if (deduped.length > 0) {
+      this.searchCache.set(cacheKey, deduped);
     }
-    return results;
+    return tasteEngine.rankSearchResults(deduped, trimmed, filter);
   }
 
   /**
@@ -1210,7 +1679,7 @@ class HomeFeedService {
         const durationSec = this._parseDurationSeconds(durationFormatted);
 
         if (title) {
-          items.push({
+          const itemCandidate = {
             id: videoId ? `yt-${videoId}` : `item-${title}`,
             videoId: videoId || undefined,
             youtubeId: videoId || undefined,
@@ -1222,7 +1691,10 @@ class HomeFeedService {
             duration: durationSec,
             durationFormatted,
             cover
-          });
+          };
+          if (!isCompilationOrMegaMixTrack(itemCandidate)) {
+            items.push(itemCandidate);
+          }
         }
       });
 
@@ -1234,87 +1706,137 @@ class HomeFeedService {
     }
   }
 
+  _parseRadioPanelItems(data, seenVideoIds) {
+    const items = [];
+    if (!data) return items;
+    const tabs =
+      data.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs || [];
+    const queueTab = tabs[0]?.tabRenderer?.content?.musicQueueRenderer;
+    const panelContents = queueTab?.content?.playlistPanelRenderer?.contents || [];
+
+    panelContents.forEach((it) => {
+      const r = it.playlistPanelVideoRenderer;
+      if (!r || !r.videoId || seenVideoIds.has(r.videoId)) return;
+
+      seenVideoIds.add(r.videoId);
+      const title = r.title?.runs?.[0]?.text || 'Track';
+      const artist = r.longBylineText?.runs?.[0]?.text || 'Artist';
+      const durationFormatted = r.lengthText?.runs?.[0]?.text || '3:30';
+
+      const parts = durationFormatted.split(':').map(Number);
+      const durationSec = parts.length === 2
+        ? parts[0] * 60 + parts[1]
+        : parts.length === 3
+        ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+        : 210;
+
+      const thumbs = r.thumbnail?.thumbnails || [];
+      const thumbUrl = thumbs.slice(-1)[0]?.url || `https://i.ytimg.com/vi/${r.videoId}/hqdefault.jpg`;
+
+      const trackObj = {
+        id: `yt-${r.videoId}`,
+        videoId: r.videoId,
+        youtubeId: r.videoId,
+        title,
+        artist,
+        album: 'Up Next Radio',
+        duration: durationSec,
+        durationFormatted,
+        cover: thumbUrl,
+        videoThumbnail: `https://i.ytimg.com/vi/${r.videoId}/maxresdefault.jpg`,
+        type: 'Song',
+        views: 'Official Audio'
+      };
+      if (!isCompilationOrMegaMixTrack(trackObj)) {
+        items.push(trackObj);
+      }
+    });
+
+    return items;
+  }
+
   /**
-   * Fetches YouTube Music's Official "Up Next" Radio Queue (RDAMVM)
-   * Mirrors Desktop YouTubeMusicService.getRadioQueue for continuous radio flow.
+   * Adaptive Taste + YouTube Radio Generator:
+   * - Uses time-bounded candidate caching (15 min TTL, capped at 25 seeds) instead of static permanent caching
+   * - Blends candidates from a complementary taste seed so repeating the same song yields fresh, personalized sequencing
+   * - Ranks & diversifies every call via tasteEngine (cross-session cooldown, skip suppression, anti-clustering)
    */
-  async getRadioQueue(videoId, currentTrack = null) {
+  async getRadioQueue(videoId, currentTrack = null, { queue: existingQueue = [], forceFresh = false } = {}) {
     if (!videoId) return [];
 
-    if (this.radioCache.has(videoId)) {
-      return this.radioCache.get(videoId);
+    const CACHE_TTL_MS = 15 * 60 * 1000;
+    const now = Date.now();
+    const cachedEntry = this.radioCache.get(videoId);
+    let rawPool = null;
+
+    if (!forceFresh && cachedEntry && Array.isArray(cachedEntry.rawTracks) && (now - cachedEntry.fetchedAt) < CACHE_TTL_MS) {
+      rawPool = [...cachedEntry.rawTracks];
     }
 
-    const playlistId = `RDAMVM${videoId}`;
-    const data = await this.postYTMusic('next', { videoId, playlistId });
+    if (!rawPool) {
+      const seenVideoIds = new Set();
+      if (currentTrack) {
+        const curVid = currentTrack.videoId || currentTrack.youtubeId;
+        if (curVid) seenVideoIds.add(curVid);
+      }
+      seenVideoIds.add(videoId);
 
-    const queue = [];
-    const seenVideoIds = new Set();
+      const primaryReq = this.postYTMusic('next', { videoId, playlistId: `RDAMVM${videoId}` }).catch(() => null);
+      const complementarySeed = tasteEngine.getComplementaryRadioSeed(currentTrack);
 
-    if (currentTrack) {
-      const curVid = currentTrack.videoId || currentTrack.youtubeId;
-      if (curVid) seenVideoIds.add(curVid);
-      queue.push(currentTrack);
-    }
+      let compReq = Promise.resolve(null);
+      if (complementarySeed?.videoId && complementarySeed.videoId !== videoId) {
+        compReq = this.postYTMusic('next', {
+          videoId: complementarySeed.videoId,
+          playlistId: `RDAMVM${complementarySeed.videoId}`
+        }).catch(() => null);
+      } else if (complementarySeed?.artist) {
+        compReq = this.searchYTMusic(`${complementarySeed.artist} official audio`, 'songs').catch(() => []);
+      }
 
-    if (data) {
-      const tabs =
-        data.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs || [];
-      const queueTab = tabs[0]?.tabRenderer?.content?.musicQueueRenderer;
-      const items = queueTab?.content?.playlistPanelRenderer?.contents || [];
+      const [primaryData, compData] = await Promise.all([primaryReq, compReq]);
+      rawPool = this._parseRadioPanelItems(primaryData, seenVideoIds);
 
-      items.forEach((it) => {
-        const r = it.playlistPanelVideoRenderer;
-        if (!r || !r.videoId || seenVideoIds.has(r.videoId)) return;
-
-        seenVideoIds.add(r.videoId);
-        const title = r.title?.runs?.[0]?.text || 'Track';
-        const artist = r.longBylineText?.runs?.[0]?.text || 'Artist';
-        const durationFormatted = r.lengthText?.runs?.[0]?.text || '3:30';
-
-        const parts = durationFormatted.split(':').map(Number);
-        const durationSec = parts.length === 2
-          ? parts[0] * 60 + parts[1]
-          : parts.length === 3
-          ? parts[0] * 3600 + parts[1] * 60 + parts[2]
-          : 210;
-
-        const thumbs = r.thumbnail?.thumbnails || [];
-        const thumbUrl = thumbs.slice(-1)[0]?.url || `https://i.ytimg.com/vi/${r.videoId}/hqdefault.jpg`;
-
-        queue.push({
-          id: `yt-${r.videoId}`,
-          videoId: r.videoId,
-          youtubeId: r.videoId,
-          title,
-          artist,
-          album: 'Up Next Radio',
-          duration: durationSec,
-          durationFormatted,
-          cover: thumbUrl,
-          videoThumbnail: `https://i.ytimg.com/vi/${r.videoId}/maxresdefault.jpg`,
-          type: 'Song',
-          views: 'Official Audio'
+      if (complementarySeed?.videoId && compData) {
+        const compTracks = this._parseRadioPanelItems(compData, seenVideoIds).slice(0, 7);
+        rawPool.push(...compTracks);
+      } else if (Array.isArray(compData) && compData.length > 0) {
+        compData.slice(0, 6).forEach((t) => {
+          const tVid = t.videoId || t.youtubeId;
+          if (tVid && !seenVideoIds.has(tVid)) {
+            seenVideoIds.add(tVid);
+            rawPool.push(t);
+          }
         });
-      });
-    }
+      }
 
-    // Fallback: if radio queue is small, fetch related songs for the artist
-    if (queue.length < 6 && currentTrack?.artist) {
-      const extraTracks = await this.searchYTMusic(`${currentTrack.artist} top hits`, 'songs');
-      extraTracks.forEach((t) => {
-        const tVid = t.videoId || t.youtubeId;
-        if (tVid && !seenVideoIds.has(tVid)) {
-          seenVideoIds.add(tVid);
-          queue.push(t);
+      // Fallback: if radio pool is still small, fetch related tracks for the seed artist
+      if (rawPool.length < 8 && currentTrack?.artist) {
+        const extraTracks = await this.searchYTMusic(`${currentTrack.artist} top hits`, 'songs').catch(() => []);
+        extraTracks.forEach((t) => {
+          const tVid = t.videoId || t.youtubeId;
+          if (tVid && !seenVideoIds.has(tVid)) {
+            seenVideoIds.add(tVid);
+            rawPool.push(t);
+          }
+        });
+      }
+
+      if (rawPool.length > 1) {
+        if (this.radioCache.size >= 25) {
+          const oldestKey = this.radioCache.keys().next().value;
+          if (oldestKey) this.radioCache.delete(oldestKey);
         }
-      });
+        this.radioCache.set(videoId, { rawTracks: rawPool, fetchedAt: now });
+      }
     }
 
-    if (queue.length > 1) {
-      this.radioCache.set(videoId, queue);
-    }
-    return queue;
+    const ranked = tasteEngine.rankAndDiversifyCandidates(rawPool, {
+      seedTrack: currentTrack,
+      queue: existingQueue
+    });
+
+    return currentTrack ? [currentTrack, ...ranked] : ranked;
   }
 }
 

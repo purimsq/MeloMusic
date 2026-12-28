@@ -45,7 +45,11 @@ import {
   ListPlus,
   FolderPlus,
   Mic2,
-  MicOff
+  MicOff,
+  Bell,
+  Send,
+  Camera,
+  MessageSquare
 } from 'lucide-react';
 import { CURATED_ARTISTS } from '../data/curatedArtists';
 import { authService } from '../services/authService';
@@ -54,9 +58,23 @@ import { playerStore } from '../services/playerStore';
 import { updateService } from '../services/updateService';
 import { networkService } from '../services/networkService';
 import { lyricsService } from '../services/lyricsService';
+import { desktopTasteEngine } from '../services/tasteEngine';
+import { desktopShareService } from '../services/shareService';
+import { DEFAULT_MIX_CROSSFADE_SEC } from '../services/mixEngine';
+import { resolveAvatarUrl } from '../config/api';
+import { isCompilationOrMegaMixTrack, isSameTrackIdentity } from '../../../shared/trackUtils.js';
 import { EqualizerModal } from './EqualizerModal';
 import { YouTubePlayerHost } from './YouTubePlayerHost';
 import { ManageArtistsModal } from './ManageArtistsModal';
+import {
+  NotificationsInboxView,
+  NotificationsPopoverCard,
+  IncomingShareToastCard,
+  ShareToFriendModal,
+  ProfilePhotoModal,
+  ReportFeedbackModal
+} from './SocialInboxModals';
+import { MixStudioView, MixBuilderModal } from './MixStudioView';
 import logoBadgeImg from '../assets/logo-badge.png';
 
 function PlaylistCoverArt({ playlist, className = '' }) {
@@ -232,6 +250,17 @@ export function MainAppView({ userProfile, onSignOut }) {
   const hudTimeoutRef = useRef(null);
   const [isEqualizerOpen, setIsEqualizerOpen] = useState(false);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [incomingShareCard, setIncomingShareCard] = useState(null);
+  const incomingShareTimerRef = useRef(null);
+  const [isMixBuilderOpen, setIsMixBuilderOpen] = useState(false);
+  const [mixResult, setMixResult] = useState(null);
+  const [mixSetupConfig, setMixSetupConfig] = useState(null);
+  const [mixFlipStartRect, setMixFlipStartRect] = useState(null);
+  const [shareState, setShareState] = useState(() => desktopShareService.getState());
+  const [shareModalPayload, setShareModalPayload] = useState(null);
+  const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 
   // Saved Session: Restore track, queue, position on app launch (Spotify behavior)
   const savedSession = useRef(playerStore.getPlaybackSession()).current;
@@ -247,6 +276,22 @@ export function MainAppView({ userProfile, onSignOut }) {
   const [volume, setVolume] = useState(playerStore.getSettings().volume ?? 0.85);
   const [isMuted, setIsMuted] = useState(playerStore.getSettings().isMuted ?? false);
   const [playerMode, setPlayerMode] = useState(savedSession?.playerMode || playerStore.getSettings().playerMode || 'song'); // 'song' by default | 'video'
+
+  // Dual-Deck 8s Crossfade State (persists across song switches, Play Next, Pause/Play & restarts)
+  const playerHostRef = useRef(null);
+  const initialFadeSec = Math.max(0, Math.min(10, Math.round(Number(savedSession?.mixCrossfadeSec) || 0)));
+  const [mixCrossfadeSec, setMixCrossfadeSec] = useState(initialFadeSec);
+  const [isCrossfading, setIsCrossfading] = useState(false);
+  const mixCrossfadeSecRef = useRef(initialFadeSec);
+  const isCrossfadingRef = useRef(false);
+  const mixFadeSessionRef = useRef(null);
+  const mixFadeIntervalRef = useRef(null);
+  const mixPreparedRef = useRef({ key: '', track: null, queueIdx: -1, ready: false, errored: false, cuedAt: 0 });
+  const playNextCountRef = useRef(Math.max(0, Number(savedSession?.playNextCount) || 0));
+  const volumeStateRef = useRef(volume);
+  const isMutedStateRef = useRef(isMuted);
+  const getLivePrimaryPlayer = () => playerHostRef.current?.getPrimaryPlayer?.() || ytPlayerRef.current || ytPlayer;
+
   const [isSongKaraokeMode, setIsSongKaraokeMode] = useState(false);
   const stageKaraokeContainerRef = useRef(null);
   const userScrolledKaraokeRef = useRef(false);
@@ -348,6 +393,7 @@ export function MainAppView({ userProfile, onSignOut }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFilter, setSearchFilter] = useState('all');
   const [searchResults, setSearchResults] = useState([]);
+  const [playlistSearchResults, setPlaylistSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isSearchActive, setIsSearchActive] = useState(false);
   const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
@@ -358,8 +404,9 @@ export function MainAppView({ userProfile, onSignOut }) {
   const searchContainerRef = useRef(null);
   const searchTimeoutRef = useRef(null);
   const profileWrapperRef = useRef(null);
+  const notifWrapperRef = useRef(null);
 
-  // Close search dropdown & profile menu when clicking outside
+  // Close search dropdown, notifications popover & profile menu when clicking outside
   useEffect(() => {
     const handleGlobalClick = (e) => {
       if (searchContainerRef.current && !searchContainerRef.current.contains(e.target)) {
@@ -367,6 +414,9 @@ export function MainAppView({ userProfile, onSignOut }) {
       }
       if (profileWrapperRef.current && !profileWrapperRef.current.contains(e.target)) {
         setIsProfileMenuOpen(false);
+      }
+      if (notifWrapperRef.current && !notifWrapperRef.current.contains(e.target)) {
+        setIsNotifOpen(false);
       }
     };
     document.addEventListener('mousedown', handleGlobalClick);
@@ -387,7 +437,13 @@ export function MainAppView({ userProfile, onSignOut }) {
   const [likedSongs, setLikedSongs] = useState(playerStore.getLikedSongs());
   const [playlists, setPlaylists] = useState(playerStore.getPlaylists());
   const [recentActivity, setRecentActivity] = useState(playerStore.getRecentActivity());
+  const [tasteRevision, setTasteRevision] = useState(0);
   const [libraryFilter, setLibraryFilter] = useState('All');
+
+  const forYouPlaylist = useMemo(
+    () => desktopTasteEngine.getForYouPlaylist(),
+    [likedSongs, playlists, recentActivity, tasteRevision]
+  );
   const [selectedPlaylist, setSelectedPlaylist] = useState(null);
   const [isNewPlaylistModalOpen, setIsNewPlaylistModalOpen] = useState(false);
   const [newPlaylistTitle, setNewPlaylistTitle] = useState('');
@@ -472,7 +528,48 @@ export function MainAppView({ userProfile, onSignOut }) {
   const durationRef = useRef(duration);
   durationRef.current = duration;
 
+  volumeStateRef.current = volume;
+  isMutedStateRef.current = isMuted;
+
   const lastSessionSaveTimeRef = useRef(0);
+  const playTelemetryRef = useRef(null);
+
+  const resetPlayTelemetry = (track) => {
+    playTelemetryRef.current = track
+      ? {
+          track: { ...track },
+          lastPosSec: 0,
+          accumulatedSec: 0,
+          verifiedListenLogged: false,
+          completedLogged: false
+        }
+      : null;
+  };
+
+  const finalizePlayTelemetry = (endedNaturally = false) => {
+    const t = playTelemetryRef.current;
+    if (!t || !t.track) return;
+    const listenedSec = Number(t.accumulatedSec) || 0;
+    const dur = Number(t.track.duration) || durationRef.current || 210;
+
+    if (!t.verifiedListenLogged && endedNaturally && listenedSec >= 10) {
+      t.verifiedListenLogged = true;
+      desktopTasteEngine.recordPlay(t.track);
+    }
+
+    const reachedEndThreshold = dur > 0 && listenedSec >= Math.min(dur * 0.85, Math.max(45, dur - 15));
+    if (endedNaturally || reachedEndThreshold) {
+      if (!t.completedLogged) {
+        t.completedLogged = true;
+        desktopTasteEngine.recordTrackOutcome(t.track, { completed: true, listenedSec });
+      }
+    } else if (!t.verifiedListenLogged && listenedSec >= 1.5 && listenedSec < 18) {
+      desktopTasteEngine.recordTrackOutcome(t.track, { skippedEarly: true, listenedSec });
+    } else if (listenedSec >= 35) {
+      desktopTasteEngine.recordTrackOutcome(t.track, { listenedSec });
+    }
+    playTelemetryRef.current = null;
+  };
 
   // Refs for YouTube Music style queue auto-scrolling
   const rightDockRef = useRef(null);
@@ -594,10 +691,11 @@ export function MainAppView({ userProfile, onSignOut }) {
     const dur = durationRef.current ?? duration ?? 0;
     const targetTime = Math.max(0, Math.min(dur > 0 ? dur : 999999, curTime + delta));
 
+    cancelMixCrossfade({ resetSession: false });
     currentTimeRef.current = targetTime;
     setCurrentTime(targetTime);
 
-    const player = ytPlayerRef.current || ytPlayer;
+    const player = getLivePrimaryPlayer();
     if (player && typeof player.seekTo === 'function') {
       try {
         player.seekTo(targetTime, true);
@@ -748,8 +846,298 @@ export function MainAppView({ userProfile, onSignOut }) {
       queue: qToSave,
       queueIndex: idxToSave,
       playerMode,
+      mixCrossfadeSec: mixCrossfadeSecRef.current || 0,
+      playNextCount: playNextCountRef.current || 0,
       savedAt: Date.now()
     });
+  };
+
+  const invalidateMixStandbyIfIdle = () => {
+    if (isCrossfadingRef.current || !mixCrossfadeSecRef.current) return;
+    mixPreparedRef.current = { key: '', track: null, queueIdx: -1, ready: false, errored: false, cuedAt: 0 };
+  };
+
+  const cancelMixCrossfade = ({ resetSession = false, pauseStandby = true } = {}) => {
+    if (mixFadeIntervalRef.current) {
+      clearInterval(mixFadeIntervalRef.current);
+      mixFadeIntervalRef.current = null;
+    }
+    isCrossfadingRef.current = false;
+    setIsCrossfading(false);
+    mixFadeSessionRef.current = null;
+    mixPreparedRef.current = { key: '', track: null, queueIdx: -1, ready: false, errored: false, cuedAt: 0 };
+
+    const standby = playerHostRef.current?.getStandbyPlayer?.();
+    if (pauseStandby && standby) {
+      try {
+        standby.setVolume?.(0);
+        standby.pauseVideo?.();
+      } catch {}
+    }
+
+    const primary = getLivePrimaryPlayer();
+    if (primary) {
+      try {
+        const volPct = Math.round((isMutedStateRef.current ? 0 : volumeStateRef.current) * 100);
+        if (isMutedStateRef.current) primary.mute?.();
+        else {
+          primary.unMute?.();
+          primary.setVolume?.(volPct);
+        }
+      } catch {}
+    }
+
+    if (resetSession) {
+      mixCrossfadeSecRef.current = 0;
+      setMixCrossfadeSec(0);
+    }
+  };
+
+  const pauseActiveMixCrossfade = () => {
+    const session = mixFadeSessionRef.current;
+    if (!session || !isCrossfadingRef.current) return false;
+    if (mixFadeIntervalRef.current) {
+      clearInterval(mixFadeIntervalRef.current);
+      mixFadeIntervalRef.current = null;
+    }
+    const now = Date.now();
+    if (session.startedDeckB && !session.paused) {
+      session.elapsedMs = Math.min(
+        session.durationMs,
+        session.elapsedMs + Math.max(0, now - (session.lastTickAt || now))
+      );
+    }
+    session.lastTickAt = now;
+    session.paused = true;
+    try { session.toPlayer?.pauseVideo?.(); } catch {}
+    return true;
+  };
+
+  const completeMixCrossfade = (session, maxVol) => {
+    const { candidate, incomingTrack } = session;
+    if (mixFadeIntervalRef.current) {
+      clearInterval(mixFadeIntervalRef.current);
+      mixFadeIntervalRef.current = null;
+    }
+    isCrossfadingRef.current = false;
+    setIsCrossfading(false);
+    mixFadeSessionRef.current = null;
+    mixPreparedRef.current = { key: '', track: null, queueIdx: -1, ready: false, errored: false, cuedAt: 0 };
+
+    finalizePlayTelemetry(true);
+
+    const promoted = playerHostRef.current?.promoteStandbyToPrimary?.(incomingTrack.videoId);
+    if (promoted) {
+      try {
+        if (isMutedStateRef.current) promoted.mute?.();
+        else {
+          promoted.unMute?.();
+          promoted.setVolume?.(maxVol);
+        }
+      } catch {}
+      ytPlayerRef.current = promoted;
+      setYtPlayer(promoted);
+    }
+
+    playNextCountRef.current = Math.max(0, (playNextCountRef.current || 0) - 1);
+    const q = queueRef.current || [];
+    const liveIdx = q.findIndex((t) => isSameTrackIdentity(t, incomingTrack));
+    const finalIdx = liveIdx !== -1 ? liveIdx : Math.max(0, candidate.queueIndex || 0);
+    setQueueIndex(finalIdx);
+    queueIndexRef.current = finalIdx;
+
+    setCurrentTrack(incomingTrack);
+    currentTrackRef.current = incomingTrack;
+    if (incomingTrack.duration && Number(incomingTrack.duration) > 0) {
+      setDuration(Number(incomingTrack.duration));
+    }
+    setCurrentTime(0);
+    setIsPlaying(true);
+    resetPlayTelemetry(incomingTrack);
+    playerStore.recordRecentTrack(incomingTrack);
+    persistPlaybackSession(0, incomingTrack, q, finalIdx);
+  };
+
+  const runMixFadeLoop = () => {
+    if (mixFadeIntervalRef.current) {
+      clearInterval(mixFadeIntervalRef.current);
+      mixFadeIntervalRef.current = null;
+    }
+    mixFadeIntervalRef.current = setInterval(() => {
+      const session = mixFadeSessionRef.current;
+      if (!session || !isCrossfadingRef.current) {
+        cancelMixCrossfade({ resetSession: false });
+        return;
+      }
+      if (!isPlayingRef.current || userRequestedPauseRef.current) {
+        pauseActiveMixCrossfade();
+        return;
+      }
+      const now = Date.now();
+      if (!session.startedDeckB) {
+        let toState = -1;
+        try { toState = session.toPlayer?.getPlayerState?.(); } catch {}
+        if (toState === 1 || (now - session.triggerAt) > 950) {
+          session.startedDeckB = true;
+          session.lastTickAt = now;
+        } else {
+          if ((now - session.triggerAt) > 380) {
+            try { session.toPlayer?.playVideo?.(); } catch {}
+          }
+          session.lastTickAt = now;
+          return;
+        }
+      }
+
+      const delta = Math.max(0, Math.min(250, now - (session.lastTickAt || now)));
+      session.lastTickAt = now;
+      session.elapsedMs = Math.min(session.durationMs, session.elapsedMs + delta);
+
+      const p = Math.min(1, Math.max(0, session.elapsedMs / session.durationMs));
+      const maxVol = Math.round((isMutedStateRef.current ? 0 : volumeStateRef.current) * 100);
+      const outVol = Math.round(maxVol * Math.cos(p * Math.PI * 0.5));
+      const inVol = Math.round(maxVol * Math.sin(p * Math.PI * 0.5));
+
+      try {
+        if (isMutedStateRef.current) {
+          session.fromPlayer?.mute?.();
+          session.toPlayer?.mute?.();
+        } else {
+          session.fromPlayer?.unMute?.();
+          session.fromPlayer?.setVolume?.(outVol);
+          session.toPlayer?.unMute?.();
+          session.toPlayer?.setVolume?.(inVol);
+        }
+      } catch {}
+
+      if (p >= 1) {
+        completeMixCrossfade(session, maxVol);
+      }
+    }, 60);
+  };
+
+  const resumeActiveMixCrossfade = () => {
+    const session = mixFadeSessionRef.current;
+    if (!session || !isCrossfadingRef.current) return false;
+    session.paused = false;
+    session.lastTickAt = Date.now();
+    session.triggerAt = Date.now();
+    const p = Math.min(1, Math.max(0, session.elapsedMs / Math.max(1, session.durationMs)));
+    const maxVol = Math.round((isMutedStateRef.current ? 0 : volumeStateRef.current) * 100);
+    const outVol = Math.round(maxVol * Math.cos(p * Math.PI * 0.5));
+    const inVol = Math.round(maxVol * Math.sin(p * Math.PI * 0.5));
+    try {
+      if (isMutedStateRef.current) {
+        session.fromPlayer?.mute?.();
+        session.toPlayer?.mute?.();
+      } else {
+        session.fromPlayer?.unMute?.();
+        session.fromPlayer?.setVolume?.(outVol);
+        session.toPlayer?.unMute?.();
+        session.toPlayer?.setVolume?.(inVol);
+      }
+      session.fromPlayer?.playVideo?.();
+      session.toPlayer?.playVideo?.();
+    } catch {}
+    userRequestedPauseRef.current = false;
+    setIsPlaying(true);
+    runMixFadeLoop();
+    return true;
+  };
+
+  const startMixCrossfade = (candidate, fadeSec) => {
+    const incomingTrack = candidate?.track;
+    const fromPlayer = getLivePrimaryPlayer();
+    const toPlayer = playerHostRef.current?.getStandbyPlayer?.();
+    if (!fromPlayer || !toPlayer || !incomingTrack || isCrossfadingRef.current) return;
+
+    isCrossfadingRef.current = true;
+    setIsCrossfading(true);
+    const now = Date.now();
+    mixFadeSessionRef.current = {
+      candidate,
+      incomingTrack,
+      fromPlayer,
+      toPlayer,
+      durationMs: Math.max(1800, Math.round(fadeSec * 1000)),
+      elapsedMs: 0,
+      lastTickAt: now,
+      startedDeckB: false,
+      paused: false,
+      triggerAt: now
+    };
+    try {
+      toPlayer.setVolume?.(0);
+      if (isMutedStateRef.current) toPlayer.mute?.();
+      else toPlayer.unMute?.();
+      toPlayer.playVideo?.();
+    } catch {
+      cancelMixCrossfade({ resetSession: false });
+      return;
+    }
+    runMixFadeLoop();
+  };
+
+  const tickMixCrossfade = (cur, dur) => {
+    const fadeSec = mixCrossfadeSecRef.current;
+    if (
+      !fadeSec
+      || fadeSec <= 0
+      || !isPlayingRef.current
+      || userRequestedPauseRef.current
+      || isCrossfadingRef.current
+      || repeatModeRef.current === 'one'
+      || !navigator.onLine
+    ) {
+      return;
+    }
+    const d = Number(dur) || 0;
+    const c = Number(cur) || 0;
+    if (d < 22 || c < 4) return;
+
+    const remaining = d - c;
+    const effFade = Math.min(fadeSec, Math.max(2, d * 0.2));
+    if (remaining > effFade + 11 || remaining <= 0.35) return;
+
+    const q = queueRef.current || [];
+    const curIdx = queueIndexRef.current || 0;
+    const nextIdx = curIdx + 1 < q.length ? curIdx + 1 : (repeatModeRef.current === 'all' && q.length > 1 ? 0 : -1);
+    if (nextIdx === -1 || !q[nextIdx]) return;
+
+    const rawNext = q[nextIdx];
+    const nextVid = rawNext.videoId || rawNext.youtubeId || (typeof rawNext.id === 'string' && rawNext.id.startsWith('yt-') ? rawNext.id.slice(3) : '');
+    if (!nextVid) return;
+
+    const nextTrack = { ...rawNext, videoId: nextVid };
+    const nextKey = String(nextTrack.id || nextVid || nextTrack.title || '');
+    const standby = playerHostRef.current?.getStandbyPlayer?.();
+    if (!standby || typeof standby.cueVideoById !== 'function') return;
+
+    if (mixPreparedRef.current.key !== nextKey) {
+      mixPreparedRef.current = {
+        key: nextKey,
+        track: nextTrack,
+        queueIdx: nextIdx,
+        ready: false,
+        errored: false,
+        cuedAt: Date.now()
+      };
+      try {
+        standby.setVolume?.(0);
+        standby.unMute?.();
+        standby.cueVideoById?.({ videoId: nextVid, startSeconds: 0 });
+      } catch {
+        mixPreparedRef.current.errored = true;
+      }
+      return;
+    }
+
+    if (mixPreparedRef.current.errored) return;
+
+    const isCuedReady = mixPreparedRef.current.ready || (Date.now() - (mixPreparedRef.current.cuedAt || 0) >= 650);
+    if (remaining <= effFade + 1.1 && isCuedReady) {
+      startMixCrossfade({ track: nextTrack, queueIndex: nextIdx }, Math.min(effFade, Math.max(1.8, remaining)));
+    }
   };
 
   // Immediate and debounced session auto-save on state transitions
@@ -759,15 +1147,18 @@ export function MainAppView({ userProfile, onSignOut }) {
     saveSessionDebounceRef.current = setTimeout(() => {
       persistPlaybackSession();
     }, 300);
-  }, [currentTrack, queue, queueIndex, playerMode, duration]);
+  }, [currentTrack, queue, queueIndex, playerMode, duration, mixCrossfadeSec]);
 
-  // Window unload persistence (in case app closes suddenly / window closed)
+  // Window unload persistence & unmount crossfade cleanup
   useEffect(() => {
     const handleUnload = () => {
       persistPlaybackSession();
     };
     window.addEventListener('beforeunload', handleUnload);
-    return () => window.removeEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+      cancelMixCrossfade({ resetSession: false });
+    };
   }, []);
 
   // YouTube-style Scrubber calculations and drag listeners
@@ -814,6 +1205,7 @@ export function MainAppView({ userProfile, onSignOut }) {
 
       isScrubbingRef.current = false;
       setIsScrubbing(false);
+      cancelMixCrossfade({ resetSession: false });
       setCurrentTime(targetTime);
 
       // Seek settling guard: prevent stale YouTube polling from reverting time for 700ms
@@ -823,18 +1215,19 @@ export function MainAppView({ userProfile, onSignOut }) {
         isSeekingRef.current = false;
       }, 700);
 
-      if (ytPlayer && typeof ytPlayer.seekTo === 'function') {
+      const livePrimary = getLivePrimaryPlayer();
+      if (livePrimary && typeof livePrimary.seekTo === 'function') {
         try {
-          ytPlayer.seekTo(targetTime, true);
+          livePrimary.seekTo(targetTime, true);
         } catch {}
       }
 
       // Resume playing if was playing prior to drag
       if (wasPlayingBeforeScrubRef.current) {
         setIsPlaying(true);
-        if (ytPlayer && typeof ytPlayer.playVideo === 'function') {
+        if (livePrimary && typeof livePrimary.playVideo === 'function') {
           try {
-            ytPlayer.playVideo();
+            livePrimary.playVideo();
           } catch {}
         }
       }
@@ -882,7 +1275,64 @@ export function MainAppView({ userProfile, onSignOut }) {
         setSearchHistory(payload?.searchHistory || playerStore.getSearchHistory());
       }
     });
-    return () => unsubscribe();
+
+    const handleTasteChanged = () => {
+      setTasteRevision((prev) => prev + 1);
+      setSelectedPlaylist((prev) => {
+        if (!prev || !prev.isForYouFolder) return prev;
+        return desktopTasteEngine.getForYouPlaylist();
+      });
+    };
+    const handlePcToast = (e) => {
+      if (e?.detail?.message) showToast(e.detail.message);
+    };
+    const handleArtistsCloudChanged = (e) => {
+      if (Array.isArray(e?.detail) && e.detail.length > 0) {
+        setUserArtists(e.detail);
+      }
+    };
+    const unsubscribeShare = desktopShareService.subscribe((nextState) => {
+      setShareState(nextState);
+    });
+    const handleInAppShare = (e) => {
+      const incoming = e?.detail;
+      if (!incoming) return;
+      setIncomingShareCard(incoming);
+      if (incomingShareTimerRef.current) clearTimeout(incomingShareTimerRef.current);
+      incomingShareTimerRef.current = setTimeout(() => {
+        setIncomingShareCard(null);
+      }, 6500);
+    };
+    const handleOpenNotifsEvent = (e) => {
+      const notifId = e?.detail?.notifId;
+      if (notifId) desktopShareService.markAsRead(notifId);
+      setIsNotifOpen(false);
+      navigateTo('notifications');
+    };
+    const unbindElectronNotif = window.electronAPI?.onNotificationClicked
+      ? window.electronAPI.onNotificationClicked((data) => {
+          if (data?.notifId) desktopShareService.markAsRead(data.notifId);
+          setIsNotifOpen(false);
+          navigateTo('notifications');
+        })
+      : null;
+
+    window.addEventListener('muse-pc-taste-changed', handleTasteChanged);
+    window.addEventListener('muse-pc-toast', handlePcToast);
+    window.addEventListener('muse-pc-artists-changed', handleArtistsCloudChanged);
+    window.addEventListener('muse-pc-inapp-share', handleInAppShare);
+    window.addEventListener('muse-pc-open-notifications', handleOpenNotifsEvent);
+
+    return () => {
+      unsubscribe();
+      unsubscribeShare();
+      if (typeof unbindElectronNotif === 'function') unbindElectronNotif();
+      window.removeEventListener('muse-pc-taste-changed', handleTasteChanged);
+      window.removeEventListener('muse-pc-toast', handlePcToast);
+      window.removeEventListener('muse-pc-artists-changed', handleArtistsCloudChanged);
+      window.removeEventListener('muse-pc-inapp-share', handleInAppShare);
+      window.removeEventListener('muse-pc-open-notifications', handleOpenNotifsEvent);
+    };
   }, []);
 
   // Load Curated Home Feed from YouTube Music (supports dynamic refresh)
@@ -906,8 +1356,11 @@ export function MainAppView({ userProfile, onSignOut }) {
   // Handler for pausing playback from in-app artist update confirm
   const handlePausePlayback = () => {
     userRequestedPauseRef.current = true;
+    if (isCrossfadingRef.current && mixFadeSessionRef.current) {
+      pauseActiveMixCrossfade();
+    }
     setIsPlaying(false);
-    const activePlayer = ytPlayerRef.current || ytPlayer;
+    const activePlayer = getLivePrimaryPlayer();
     if (activePlayer && typeof activePlayer.pauseVideo === 'function') {
       try {
         activePlayer.pauseVideo();
@@ -935,7 +1388,7 @@ export function MainAppView({ userProfile, onSignOut }) {
       );
       const orderedList = [...newlyAdded, ...existing];
 
-      authService.setFavoriteArtists(orderedList);
+      authService.setFavoriteArtists(orderedList, newlyAdded);
       setUserArtists([...orderedList]);
 
       const priorityNames = newlyAdded
@@ -969,6 +1422,7 @@ export function MainAppView({ userProfile, onSignOut }) {
   // Helper: Direct seek to timestamp (used by lyrics line clicks and scrubber)
   const handleSeekToTime = (targetSeconds) => {
     const clamped = Math.max(0, Math.min(targetSeconds, duration || 0));
+    cancelMixCrossfade({ resetSession: false });
     setCurrentTime(clamped);
     isSeekingRef.current = true;
     if (seekSettleTimeoutRef.current) clearTimeout(seekSettleTimeoutRef.current);
@@ -976,7 +1430,7 @@ export function MainAppView({ userProfile, onSignOut }) {
       isSeekingRef.current = false;
     }, 700);
 
-    const player = ytPlayerRef.current || ytPlayer;
+    const player = getLivePrimaryPlayer();
     if (player && typeof player.seekTo === 'function') {
       try {
         player.seekTo(clamped, true);
@@ -1209,6 +1663,7 @@ export function MainAppView({ userProfile, onSignOut }) {
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults([]);
+      setPlaylistSearchResults([]);
       setSearchSuggestions({ queries: [], items: [] });
       setIsSearching(false);
       setIsSuggestionsLoading(false);
@@ -1220,11 +1675,15 @@ export function MainAppView({ userProfile, onSignOut }) {
 
     searchTimeoutRef.current = setTimeout(async () => {
       try {
-        const [results, sugg] = await Promise.all([
+        const [results, sugg, pls] = await Promise.all([
           youtubeMusicService.search(q, searchFilter),
-          youtubeMusicService.getSearchSuggestions(q)
+          youtubeMusicService.getSearchSuggestions(q),
+          (searchFilter === 'all' || searchFilter === 'playlists')
+            ? youtubeMusicService.searchPlaylists(q).catch(() => [])
+            : Promise.resolve([])
         ]);
         setSearchResults(results || []);
+        setPlaylistSearchResults(pls || []);
         setSearchSuggestions(sugg || { queries: [], items: [] });
       } catch (err) {
         console.warn('Live search error:', err);
@@ -1246,16 +1705,28 @@ export function MainAppView({ userProfile, onSignOut }) {
     }
   }, [currentTrack, currentTime, isPlaying]);
 
-  // Load Related Tracks when currentTrack changes
+  // Load Related Tracks when currentTrack changes (fetch official Songs so real durations appear cleanly)
   useEffect(() => {
     if (!currentTrack?.videoId) return;
     let isCancelled = false;
     async function fetchRelated() {
       setIsRelatedLoading(true);
       try {
-        const related = await youtubeMusicService.search(`${currentTrack.artist} ${currentTrack.title} music`);
+        const [songHits, radioHits] = await Promise.all([
+          youtubeMusicService.search(`${currentTrack.artist} ${currentTrack.title}`, 'songs').catch(() => []),
+          youtubeMusicService.getRadioQueue(currentTrack.videoId, currentTrack).catch(() => [])
+        ]);
+        const curVid = currentTrack.videoId;
+        const merged = [];
+        const seen = new Set([curVid]);
+        for (const item of [...(songHits || []), ...(radioHits || [])]) {
+          if (!item?.videoId || seen.has(item.videoId)) continue;
+          seen.add(item.videoId);
+          merged.push(item);
+          if (merged.length >= 12) break;
+        }
         if (!isCancelled) {
-          setRelatedTracks(related.slice(0, 10));
+          setRelatedTracks(merged.slice(0, 10));
         }
       } catch {}
       finally {
@@ -1350,8 +1821,16 @@ export function MainAppView({ userProfile, onSignOut }) {
   };
 
   // Play Track & Fetch Real Radio Queue (with automatic replenishment for short playlists)
-  const handlePlayTrack = async (track, switchViewToPlayer = false, customQueue = null) => {
+  const handlePlayTrack = async (track, switchViewToPlayer = false, customQueue = null, options = {}) => {
     if (!track) return;
+    if (options?.mixSession && Number(options.crossfadeSec) > 0) {
+      const nextFade = Math.max(0, Math.min(10, Math.round(Number(options.crossfadeSec))));
+      mixCrossfadeSecRef.current = nextFade;
+      setMixCrossfadeSec(nextFade);
+    } else if (options?.mixSession === false || options?.crossfadeSec === 0) {
+      cancelMixCrossfade({ resetSession: true });
+    }
+    cancelMixCrossfade({ resetSession: false });
     userRequestedPauseRef.current = false;
     markTransitioning();
 
@@ -1369,27 +1848,33 @@ export function MainAppView({ userProfile, onSignOut }) {
       unlockAudio.play().catch(() => {});
     } catch {}
 
-    // If clicking the song that is currently playing, restart from beginning
-    if (currentTrack?.videoId === normalizedTrack.videoId && ytPlayer && typeof ytPlayer.seekTo === 'function') {
+    // Direct synchronous play in user click gesture
+    const livePlayer = getLivePrimaryPlayer();
+    if (currentTrack?.videoId === normalizedTrack.videoId && livePlayer && typeof livePlayer.seekTo === 'function') {
       setCurrentTime(0);
       try {
-        ytPlayer.seekTo(0, true);
-        ytPlayer.playVideo();
+        livePlayer.seekTo(0, true);
+        livePlayer.playVideo();
       } catch {}
       setIsPlaying(true);
       if (switchViewToPlayer) navigateTo('now-playing');
       return;
     }
 
-    // Direct synchronous play in user click gesture
-    if (ytPlayer && typeof ytPlayer.loadVideoById === 'function' && normalizedTrack.videoId) {
+    finalizePlayTelemetry(false);
+    resetPlayTelemetry(normalizedTrack);
+
+    if (livePlayer && typeof livePlayer.loadVideoById === 'function' && normalizedTrack.videoId) {
+      playerHostRef.current?.syncLoadedVideoId?.(normalizedTrack.videoId);
       try {
-        ytPlayer.loadVideoById(normalizedTrack.videoId, 0);
-        ytPlayer.playVideo();
+        livePlayer.loadVideoById(normalizedTrack.videoId, 0);
+        livePlayer.playVideo();
       } catch (err) {
         console.warn('Direct YT play error:', err);
       }
     }
+
+    playNextCountRef.current = 0;
 
     // Set duration immediately from track metadata so progress bar and time indicator display instantly
     if (normalizedTrack.duration && Number(normalizedTrack.duration) > 0) {
@@ -1467,16 +1952,25 @@ export function MainAppView({ userProfile, onSignOut }) {
 
     if (isPlayingRef.current) {
       userRequestedPauseRef.current = true;
+      if (isCrossfadingRef.current && mixFadeSessionRef.current) {
+        pauseActiveMixCrossfade();
+      }
       setIsPlaying(false);
       persistPlaybackSession();
-      if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
-        try { ytPlayer.pauseVideo(); } catch {}
+      const player = getLivePrimaryPlayer();
+      if (player && typeof player.pauseVideo === 'function') {
+        try { player.pauseVideo(); } catch {}
       }
     } else {
       userRequestedPauseRef.current = false;
+      if (isCrossfadingRef.current && mixFadeSessionRef.current) {
+        resumeActiveMixCrossfade();
+        return;
+      }
       setIsPlaying(true);
-      if (ytPlayer && typeof ytPlayer.playVideo === 'function') {
-        try { ytPlayer.playVideo(); } catch {}
+      const player = getLivePrimaryPlayer();
+      if (player && typeof player.playVideo === 'function') {
+        try { player.playVideo(); } catch {}
       }
     }
   };
@@ -1487,7 +1981,11 @@ export function MainAppView({ userProfile, onSignOut }) {
   useEffect(() => {
     const handleEsc = (e) => {
       if (e.key === 'Escape') {
-        if (addToPlaylistTrack) {
+        if (isNotifOpen) {
+          setIsNotifOpen(false);
+        } else if (isMixBuilderOpen) {
+          setIsMixBuilderOpen(false);
+        } else if (addToPlaylistTrack) {
           setAddToPlaylistTrack(null);
         } else if (showSignOutModal && signOutStatus === 'idle') {
           setShowSignOutModal(false);
@@ -1502,7 +2000,7 @@ export function MainAppView({ userProfile, onSignOut }) {
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [addToPlaylistTrack, showSignOutModal, signOutStatus, isSaveQueueModalOpen, trackMenu, isNewPlaylistModalOpen]);
+  }, [isNotifOpen, isMixBuilderOpen, addToPlaylistTrack, showSignOutModal, signOutStatus, isSaveQueueModalOpen, trackMenu, isNewPlaylistModalOpen]);
 
   // Skip Next / Prev with Auto-Replenishment on End
   const handleNextTrack = async (isManual = false) => {
@@ -1512,11 +2010,14 @@ export function MainAppView({ userProfile, onSignOut }) {
     const curTrk = currentTrackRef.current;
 
     if (!q || q.length === 0) return;
+    cancelMixCrossfade({ resetSession: false });
+    finalizePlayTelemetry(!isManual);
     userRequestedPauseRef.current = false;
     markTransitioning();
 
-    const player = ytPlayerRef.current || ytPlayer;
+    const player = getLivePrimaryPlayer();
     if (!isManual && repMode === 'one' && curTrk) {
+      resetPlayTelemetry(curTrk);
       if (player && typeof player.seekTo === 'function') {
         player.seekTo(0, true);
         player.playVideo();
@@ -1546,9 +2047,11 @@ export function MainAppView({ userProfile, onSignOut }) {
               queueRef.current = updatedQueue;
               setQueueIndex(nextIdx);
               queueIndexRef.current = nextIdx;
+              playNextCountRef.current = Math.max(0, (playNextCountRef.current || 0) - 1);
               const nextRaw = updatedQueue[nextIdx];
               const nextResolvedId = nextRaw.videoId || nextRaw.youtubeId || (typeof nextRaw.id === 'string' && nextRaw.id.startsWith('yt-') ? nextRaw.id.replace('yt-', '') : nextRaw.id);
               const nextTrk = { ...nextRaw, videoId: nextResolvedId };
+              resetPlayTelemetry(nextTrk);
               setCurrentTrack(nextTrk);
               currentTrackRef.current = nextTrk;
               if (nextTrk.duration && Number(nextTrk.duration) > 0) {
@@ -1557,10 +2060,11 @@ export function MainAppView({ userProfile, onSignOut }) {
               setIsPlaying(true);
               setCurrentTime(0);
               persistPlaybackSession(0, nextTrk, updatedQueue, nextIdx);
-              if (ytPlayer && typeof ytPlayer.loadVideoById === 'function' && nextTrk.videoId) {
+              if (player && typeof player.loadVideoById === 'function' && nextTrk.videoId) {
+                playerHostRef.current?.syncLoadedVideoId?.(nextTrk.videoId);
                 try {
-                  ytPlayer.loadVideoById(nextTrk.videoId, 0);
-                  ytPlayer.playVideo();
+                  player.loadVideoById(nextTrk.videoId, 0);
+                  player.playVideo();
                 } catch (err) {}
               }
               return;
@@ -1575,9 +2079,13 @@ export function MainAppView({ userProfile, onSignOut }) {
 
     setQueueIndex(nextIdx);
     queueIndexRef.current = nextIdx;
+    playNextCountRef.current = nextIdx === 0 && repMode === 'all' && curIdx >= q.length - 1
+      ? 0
+      : Math.max(0, (playNextCountRef.current || 0) - 1);
     const nextRaw = q[nextIdx];
     const nextResolvedId = nextRaw.videoId || nextRaw.youtubeId || (typeof nextRaw.id === 'string' && nextRaw.id.startsWith('yt-') ? nextRaw.id.replace('yt-', '') : nextRaw.id);
     const nextTrk = { ...nextRaw, videoId: nextResolvedId };
+    resetPlayTelemetry(nextTrk);
     setCurrentTrack(nextTrk);
     currentTrackRef.current = nextTrk;
     if (nextTrk.duration && Number(nextTrk.duration) > 0) {
@@ -1586,10 +2094,11 @@ export function MainAppView({ userProfile, onSignOut }) {
     setIsPlaying(true);
     setCurrentTime(0);
     persistPlaybackSession(0, nextTrk, q, nextIdx);
-    if (ytPlayer && typeof ytPlayer.loadVideoById === 'function' && nextTrk.videoId) {
+    if (player && typeof player.loadVideoById === 'function' && nextTrk.videoId) {
+      playerHostRef.current?.syncLoadedVideoId?.(nextTrk.videoId);
       try {
-        ytPlayer.loadVideoById(nextTrk.videoId, 0);
-        ytPlayer.playVideo();
+        player.loadVideoById(nextTrk.videoId, 0);
+        player.playVideo();
       } catch (err) {}
     }
   };
@@ -1597,7 +2106,7 @@ export function MainAppView({ userProfile, onSignOut }) {
   const handlePrevTrack = () => {
     const q = queueRef.current;
     const curIdx = queueIndexRef.current;
-    const player = ytPlayerRef.current || ytPlayer;
+    const player = getLivePrimaryPlayer();
 
     if (((currentTimeRef.current || 0) > 4 || currentTime > 4) && player && typeof player.seekTo === 'function') {
       player.seekTo(0, true);
@@ -1605,6 +2114,8 @@ export function MainAppView({ userProfile, onSignOut }) {
       return;
     }
     if (!q || q.length === 0) return;
+    cancelMixCrossfade({ resetSession: false });
+    finalizePlayTelemetry(false);
     userRequestedPauseRef.current = false;
     markTransitioning();
     let prevIdx = curIdx - 1;
@@ -1616,6 +2127,7 @@ export function MainAppView({ userProfile, onSignOut }) {
     const prevRaw = q[prevIdx];
     const prevResolvedId = prevRaw.videoId || prevRaw.youtubeId || (typeof prevRaw.id === 'string' && prevRaw.id.startsWith('yt-') ? prevRaw.id.replace('yt-', '') : prevRaw.id);
     const prevTrk = { ...prevRaw, videoId: prevResolvedId };
+    resetPlayTelemetry(prevTrk);
     setCurrentTrack(prevTrk);
     currentTrackRef.current = prevTrk;
     if (prevTrk.duration && Number(prevTrk.duration) > 0) {
@@ -1624,10 +2136,11 @@ export function MainAppView({ userProfile, onSignOut }) {
     setIsPlaying(true);
     setCurrentTime(0);
     persistPlaybackSession(0, prevTrk, q, prevIdx);
-    if (ytPlayer && typeof ytPlayer.loadVideoById === 'function' && prevTrk.videoId) {
+    if (player && typeof player.loadVideoById === 'function' && prevTrk.videoId) {
+      playerHostRef.current?.syncLoadedVideoId?.(prevTrk.videoId);
       try {
-        ytPlayer.loadVideoById(prevTrk.videoId, 0);
-        ytPlayer.playVideo();
+        player.loadVideoById(prevTrk.videoId, 0);
+        player.playVideo();
       } catch (err) {}
     }
   };
@@ -1656,10 +2169,12 @@ export function MainAppView({ userProfile, onSignOut }) {
       }
     }
 
-    if (ytPlayer && typeof ytPlayer.seekTo === 'function') {
+    cancelMixCrossfade({ resetSession: false });
+    const livePlayer = getLivePrimaryPlayer();
+    if (livePlayer && typeof livePlayer.seekTo === 'function') {
       try {
-        ytPlayer.seekTo(savedTime, true);
-        ytPlayer.playVideo();
+        livePlayer.seekTo(savedTime, true);
+        livePlayer.playVideo();
       } catch {}
     }
 
@@ -1668,29 +2183,53 @@ export function MainAppView({ userProfile, onSignOut }) {
     }, 450);
   };
 
-  // Volume & Mute
+  // Volume & Mute (crossfade-safe: scales active fade curves live)
+  const applyVolumeToActiveDecks = (nextVol, nextMuted) => {
+    volumeStateRef.current = nextVol;
+    isMutedStateRef.current = nextMuted;
+    const session = mixFadeSessionRef.current;
+    if (isCrossfadingRef.current && session) {
+      const p = Math.min(1, Math.max(0, session.elapsedMs / Math.max(1, session.durationMs)));
+      const maxVol = Math.round((nextMuted ? 0 : nextVol) * 100);
+      const outVol = Math.round(maxVol * Math.cos(p * Math.PI * 0.5));
+      const inVol = Math.round(maxVol * Math.sin(p * Math.PI * 0.5));
+      try {
+        if (nextMuted) {
+          session.fromPlayer?.mute?.();
+          session.toPlayer?.mute?.();
+        } else {
+          session.fromPlayer?.unMute?.();
+          session.fromPlayer?.setVolume?.(outVol);
+          session.toPlayer?.unMute?.();
+          session.toPlayer?.setVolume?.(inVol);
+        }
+      } catch {}
+      return;
+    }
+    const player = getLivePrimaryPlayer();
+    if (player && typeof player.setVolume === 'function') {
+      try {
+        player.setVolume(Math.round((nextMuted ? 0 : nextVol) * 100));
+        if (nextMuted) player.mute?.();
+        else player.unMute?.();
+      } catch {}
+    }
+  };
+
   const handleVolumeChange = (newVal) => {
     const v = Math.max(0, Math.min(1, Number(newVal)));
     setVolume(v);
     setIsMuted(false);
     playerStore.updateSettings({ volume: v, isMuted: false });
-    const player = ytPlayerRef.current || ytPlayer;
-    if (player && typeof player.setVolume === 'function') {
-      player.setVolume(Math.round(v * 100));
-      player.unMute();
-    }
+    applyVolumeToActiveDecks(v, false);
   };
 
   const handleToggleMute = () => {
-    const nextMuted = !isMuted;
+    const nextMuted = !isMutedStateRef.current;
     setIsMuted(nextMuted);
     playerStore.updateSettings({ isMuted: nextMuted });
-    const player = ytPlayerRef.current || ytPlayer;
-    if (player) {
-      if (nextMuted && typeof player.mute === 'function') player.mute();
-      else if (!nextMuted && typeof player.unMute === 'function') player.unMute();
-    }
-    showToast(nextMuted ? 'Muted' : `Volume: ${Math.round(volume * 100)}%`);
+    applyVolumeToActiveDecks(volumeStateRef.current, nextMuted);
+    showToast(nextMuted ? 'Muted' : `Volume: ${Math.round(volumeStateRef.current * 100)}%`);
   };
 
   // Fine-grained volume adjustment with immediate toast feedback
@@ -1699,17 +2238,11 @@ export function MainAppView({ userProfile, onSignOut }) {
       const nextVol = Math.max(0, Math.min(1, Math.round((prev + delta) * 100) / 100));
       setIsMuted(false);
       playerStore.updateSettings({ volume: nextVol, isMuted: false });
-      const player = ytPlayerRef.current || ytPlayer;
-      if (player && typeof player.setVolume === 'function') {
-        try {
-          player.setVolume(Math.round(nextVol * 100));
-          player.unMute();
-        } catch {}
-      }
+      applyVolumeToActiveDecks(nextVol, false);
       showToast(`Volume: ${Math.round(nextVol * 100)}%`);
       return nextVol;
     });
-  }, [ytPlayer]);
+  }, []);
 
   // Comprehensive Global Keyboard Shortcuts & Media Controls
   useEffect(() => {
@@ -1871,12 +2404,16 @@ export function MainAppView({ userProfile, onSignOut }) {
       // Explicit Play (from Seelen UI, Windows Sound Settings, or Lock Screen)
       navigator.mediaSession.setActionHandler('play', () => {
         userRequestedPauseRef.current = false;
-        setIsPlaying(true);
-        try { navigator.mediaSession.playbackState = 'playing'; } catch {}
         if (silentAudioRef.current) {
           silentAudioRef.current.play().catch(() => {});
         }
-        const player = ytPlayerRef.current;
+        try { navigator.mediaSession.playbackState = 'playing'; } catch {}
+        if (isCrossfadingRef.current && mixFadeSessionRef.current) {
+          resumeActiveMixCrossfade();
+          return;
+        }
+        setIsPlaying(true);
+        const player = getLivePrimaryPlayer();
         if (player && typeof player.playVideo === 'function') {
           try { player.playVideo(); } catch {}
         }
@@ -1885,13 +2422,16 @@ export function MainAppView({ userProfile, onSignOut }) {
       // Explicit Pause (from Seelen UI, Windows Sound Settings, or Lock Screen)
       navigator.mediaSession.setActionHandler('pause', () => {
         userRequestedPauseRef.current = true;
+        if (isCrossfadingRef.current && mixFadeSessionRef.current) {
+          pauseActiveMixCrossfade();
+        }
         setIsPlaying(false);
         try { navigator.mediaSession.playbackState = 'paused'; } catch {}
         if (silentAudioRef.current) {
           silentAudioRef.current.pause();
         }
         persistPlaybackSession();
-        const player = ytPlayerRef.current;
+        const player = getLivePrimaryPlayer();
         if (player && typeof player.pauseVideo === 'function') {
           try { player.pauseVideo(); } catch {}
         }
@@ -1900,13 +2440,16 @@ export function MainAppView({ userProfile, onSignOut }) {
       // Explicit Stop
       navigator.mediaSession.setActionHandler('stop', () => {
         userRequestedPauseRef.current = true;
+        if (isCrossfadingRef.current && mixFadeSessionRef.current) {
+          pauseActiveMixCrossfade();
+        }
         setIsPlaying(false);
         try { navigator.mediaSession.playbackState = 'paused'; } catch {}
         if (silentAudioRef.current) {
           silentAudioRef.current.pause();
         }
         persistPlaybackSession();
-        const player = ytPlayerRef.current;
+        const player = getLivePrimaryPlayer();
         if (player && typeof player.pauseVideo === 'function') {
           try { player.pauseVideo(); } catch {}
         }
@@ -2084,36 +2627,73 @@ export function MainAppView({ userProfile, onSignOut }) {
     return `${minutes} min`;
   };
 
-  // Play Next: Insert song immediately after current playing track in queue
+  // Format Display Duration safely without fabricating '3:30'
+  const formatTrackDuration = (track) => {
+    if (!track) return '';
+    if (track.durationFormatted && /^\d{1,3}:\d{2}(?::\d{2})?$/.test(String(track.durationFormatted).trim())) {
+      return String(track.durationFormatted).trim();
+    }
+    const sec = Number(track.duration) || 0;
+    return sec > 0 ? formatTime(sec) : '';
+  };
+
+  // Play Next: Insert song right after current (or after incoming Deck B if mid-crossfade) in Spotify FIFO order
   const handlePlayNext = (track) => {
     if (!track) return;
     const normalized = {
       ...track,
       id: track.id || track.videoId,
       videoId: track.videoId || track.id,
-      durationFormatted: track.durationFormatted || '3:30'
+      durationFormatted: formatTrackDuration(track)
     };
+    let wasDuplicate = false;
     setQueue((prevQueue) => {
       const newQ = [...prevQueue];
-      const insertIndex = queueIndex + 1;
+      const pnCount = playNextCountRef.current || 0;
+      const midFadeIdx = (isCrossfadingRef.current && mixFadeSessionRef.current?.incomingTrack)
+        ? newQ.findIndex((t) => isSameTrackIdentity(t, mixFadeSessionRef.current.incomingTrack))
+        : -1;
+      const baseIdx = midFadeIdx !== -1 ? midFadeIdx : queueIndexRef.current;
+
+      const playNextSlice = newQ.slice(baseIdx + 1, baseIdx + 1 + Math.max(1, pnCount));
+      if (playNextSlice.some((t) => isSameTrackIdentity(t, normalized))) {
+        wasDuplicate = true;
+        return prevQueue;
+      }
+
+      const insertIndex = Math.min(newQ.length, baseIdx + 1 + pnCount);
       newQ.splice(insertIndex, 0, normalized);
+      playNextCountRef.current = pnCount + 1;
       queueRef.current = newQ;
-      persistPlaybackSession(null, currentTrack, newQ, queueIndex);
+      invalidateMixStandbyIfIdle();
+      persistPlaybackSession(null, currentTrackRef.current, newQ, queueIndexRef.current);
       return newQ;
     });
-    showToast(`Will play next: "${track.title}"`);
+    if (wasDuplicate) {
+      showToast(`"${track.title}" is already queued to play next`);
+    } else {
+      showToast(`Will play next: "${track.title}"`);
+    }
   };
 
-  // Move an existing track inside the active queue to play next after current track
+  // Move an existing track inside the active queue to play next (respecting mid-crossfade transitions)
   const handleMoveQueueTrackToPlayNext = (targetIdx) => {
     setQueue((prevQueue) => {
       if (!prevQueue || targetIdx < 0 || targetIdx >= prevQueue.length) return prevQueue;
       const curIdx = queueIndexRef.current;
-      if (targetIdx === curIdx) {
-        showToast('This track is currently playing');
+      const midFadeIncoming = isCrossfadingRef.current ? mixFadeSessionRef.current?.incomingTrack : null;
+      const midFadeIdx = midFadeIncoming
+        ? prevQueue.findIndex((t) => isSameTrackIdentity(t, midFadeIncoming))
+        : -1;
+
+      if (targetIdx === curIdx || (midFadeIdx !== -1 && targetIdx === midFadeIdx)) {
+        showToast('This track is already playing');
         return prevQueue;
       }
-      if (targetIdx === curIdx + 1) {
+
+      const pnCount = playNextCountRef.current || 0;
+      const effectiveBaseIdx = midFadeIdx !== -1 ? midFadeIdx : curIdx;
+      if (targetIdx === effectiveBaseIdx + 1 + pnCount) {
         showToast(`"${prevQueue[targetIdx]?.title || 'Track'}" is already next`);
         return prevQueue;
       }
@@ -2121,20 +2701,23 @@ export function MainAppView({ userProfile, onSignOut }) {
       const newQ = [...prevQueue];
       const [movedItem] = newQ.splice(targetIdx, 1);
 
-      // If removed item was before current track, curIdx shifts left by 1
       let adjustedCurIdx = curIdx;
-      if (targetIdx < curIdx) {
-        adjustedCurIdx = curIdx - 1;
-      }
+      if (targetIdx < curIdx) adjustedCurIdx = curIdx - 1;
 
-      // Insert immediately after the current playing track
-      const insertIdx = adjustedCurIdx + 1;
+      let adjustedBaseIdx = effectiveBaseIdx;
+      if (targetIdx < effectiveBaseIdx) adjustedBaseIdx = effectiveBaseIdx - 1;
+
+      const wasInPlayNextTail = targetIdx > effectiveBaseIdx && targetIdx <= effectiveBaseIdx + pnCount;
+      const effectivePn = wasInPlayNextTail ? Math.max(0, pnCount - 1) : pnCount;
+
+      const insertIdx = Math.min(newQ.length, adjustedBaseIdx + 1 + effectivePn);
       newQ.splice(insertIdx, 0, movedItem);
+      playNextCountRef.current = effectivePn + 1;
 
-      // Update refs and state cleanly
       setQueueIndex(adjustedCurIdx);
       queueIndexRef.current = adjustedCurIdx;
       queueRef.current = newQ;
+      invalidateMixStandbyIfIdle();
       persistPlaybackSession(null, currentTrackRef.current, newQ, adjustedCurIdx);
       showToast(`Moved "${movedItem.title}" to play next`);
       return newQ;
@@ -2148,7 +2731,7 @@ export function MainAppView({ userProfile, onSignOut }) {
       ...track,
       id: track.id || track.videoId,
       videoId: track.videoId || track.id,
-      durationFormatted: track.durationFormatted || '3:30'
+      durationFormatted: formatTrackDuration(track)
     };
     setQueue((prevQueue) => {
       const newQ = [...prevQueue, normalized];
@@ -2325,7 +2908,10 @@ export function MainAppView({ userProfile, onSignOut }) {
       }
       const shuffled = [current, ...remaining];
       setQueue(shuffled);
+      queueRef.current = shuffled;
       setQueueIndex(0);
+      queueIndexRef.current = 0;
+      invalidateMixStandbyIfIdle();
       showToast('Queue shuffled');
     }
   };
@@ -2415,21 +3001,6 @@ export function MainAppView({ userProfile, onSignOut }) {
               >
                 <Home size={19} className="nav-icon" />
                 {!isSidebarCollapsed && <span>Home</span>}
-              </button>
-
-              <button
-                type="button"
-                className={`sidebar-nav-item ${activeNav === 'youtube' ? 'active' : ''}`}
-                onClick={() => navigateTo('youtube')}
-                title="YouTube"
-              >
-                <YoutubeIcon size={19} className="nav-icon" />
-                {!isSidebarCollapsed && (
-                  <div className="sidebar-nav-label-wrap">
-                    <span>YouTube</span>
-                    <span className="nav-coming-badge">Coming</span>
-                  </div>
-                )}
               </button>
 
               <button
@@ -2671,17 +3242,42 @@ export function MainAppView({ userProfile, onSignOut }) {
                   return !matchingHistory.some((h) => h.toLowerCase() === text.toLowerCase());
                 }).slice(0, 5);
 
-                // C. Direct item cards from YouTube suggestions or full search results
-                const rawItems = (searchSuggestions?.items && searchSuggestions.items.length > 0)
-                  ? searchSuggestions.items
-                  : searchResults;
-
-                const filteredResults = rawItems.filter((track) => {
-                  if (searchFilter === 'videos') return track.type === 'Video' || (track.title && track.title.toLowerCase().includes('video'));
-                  if (searchFilter === 'songs') return track.type !== 'Video';
-                  if (searchFilter === 'artists') return false;
-                  return true;
+                // C. Direct ranked item cards (prefers ranked searchResults with real durations + Spotify/YTM top-result ordering)
+                const searchDurMap = new Map();
+                searchResults.forEach((sr) => {
+                  if (sr?.videoId && (sr.durationFormatted || sr.duration > 0)) {
+                    searchDurMap.set(sr.videoId, {
+                      duration: sr.duration,
+                      durationFormatted: formatTrackDuration(sr)
+                    });
+                  }
                 });
+
+                const enrichedSuggestions = (searchSuggestions?.items || []).map((it) => {
+                  const found = it?.videoId ? searchDurMap.get(it.videoId) : null;
+                  if (found && !it.durationFormatted) {
+                    return { ...it, ...found };
+                  }
+                  return it;
+                });
+
+                const rawItems = searchResults.length > 0
+                  ? searchResults
+                  : enrichedSuggestions;
+
+                const visiblePlaylists = (searchFilter === 'all' || searchFilter === 'playlists')
+                  ? playlistSearchResults.slice(0, searchFilter === 'playlists' ? 12 : 4)
+                  : [];
+
+                const filteredResults = searchFilter === 'playlists'
+                  ? []
+                  : rawItems.filter((track) => {
+                      if (isCompilationOrMegaMixTrack(track)) return false;
+                      if (searchFilter === 'videos') return track.type === 'Video' || (track.title && track.title.toLowerCase().includes('video'));
+                      if (searchFilter === 'songs') return track.type !== 'Video';
+                      if (searchFilter === 'artists') return false;
+                      return true;
+                    });
 
                 const seenVidIds = new Set();
                 const finalItemResults = [];
@@ -2697,6 +3293,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                 const totalResultsCount =
                   (matchedArtist ? 1 : 0) +
                   finalItemResults.length +
+                  visiblePlaylists.length +
                   matchingHistory.length +
                   ytQuerySuggestions.length;
 
@@ -2709,7 +3306,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                           : `${totalResultsCount} results`}
                       </span>
                       <div className="search-filter-pills">
-                        {['all', 'songs', 'videos', 'artists'].map((flt) => (
+                        {['all', 'songs', 'playlists', 'videos', 'artists'].map((flt) => (
                           <button
                             key={flt}
                             type="button"
@@ -2811,14 +3408,44 @@ export function MainAppView({ userProfile, onSignOut }) {
                         </div>
                       )}
 
-                      {/* Direct Playable Music Cards (Song / Video / Album) */}
-                      {isSearching && finalItemResults.length === 0 ? (
+                      {/* Direct Playable Music Cards + Inline Playlists */}
+                      {isSearching && finalItemResults.length === 0 && visiblePlaylists.length === 0 ? (
                         <div className="search-dropdown-loading">
                           <div className="ceramic-spinner" style={{ width: 22, height: 22, borderWidth: 2.5 }} />
                           <span>Searching catalog...</span>
                         </div>
-                      ) : finalItemResults.length > 0 ? (
+                      ) : (finalItemResults.length > 0 || visiblePlaylists.length > 0) ? (
                         <div className="search-card-list">
+                          {visiblePlaylists.map((pl, pIdx) => (
+                            <div
+                              key={`yt-pl-${pl.browseId || pl.id}-${pIdx}`}
+                              className="search-card-row"
+                              onClick={async () => {
+                                setIsSearchDropdownOpen(false);
+                                showToast(`Loading playlist "${pl.title}"...`);
+                                const detailed = await youtubeMusicService.getRemotePlaylistDetails(pl);
+                                if (detailed && detailed.tracks?.length > 0) {
+                                  handleOpenPlaylist(detailed);
+                                } else {
+                                  showToast('Could not load tracks for this playlist.');
+                                }
+                              }}
+                            >
+                              <div className="search-row-art">
+                                <img src={pl.cover} alt={pl.title} />
+                                <div className="search-row-play">
+                                  <ListMusic size={14} color="#FFF" />
+                                </div>
+                              </div>
+                              <div className="search-row-meta">
+                                <span className="search-row-title">{pl.title}</span>
+                                <span className="search-row-sub">
+                                  Playlist • {pl.curator || 'YouTube Music'}{pl.trackCountText ? ` • ${pl.trackCountText}` : ''}
+                                </span>
+                              </div>
+                              <span className="search-row-type">Playlist</span>
+                            </div>
+                          ))}
                           {finalItemResults.map((track, idx) => {
                             const isTrackLiked = playerStore.isLiked(track.videoId || track.id);
                             const isTrackCurrent = currentTrack?.videoId === track.videoId;
@@ -2828,10 +3455,12 @@ export function MainAppView({ userProfile, onSignOut }) {
                                 className={`search-card-row ${isTrackCurrent ? 'active-track' : ''}`}
                                 onClick={() => {
                                   if (track.videoId) {
+                                    desktopTasteEngine.recordSearchIntent(searchQuery, track);
                                     handlePlayTrack(track, true);
                                     playerStore.addSearchHistory(track.title || searchQuery);
                                     setIsSearchDropdownOpen(false);
                                   } else {
+                                    desktopTasteEngine.recordSearchIntent(track.title || searchQuery);
                                     handleRunSearch(track.title);
                                   }
                                 }}
@@ -2849,8 +3478,8 @@ export function MainAppView({ userProfile, onSignOut }) {
                                   </span>
                                 </div>
                                 <span className="search-row-type">{track.type || 'Song'}</span>
-                                {track.durationFormatted && (
-                                  <span className="search-row-dur">{track.durationFormatted}</span>
+                                {formatTrackDuration(track) && (
+                                  <span className="search-row-dur">{formatTrackDuration(track)}</span>
                                 )}
                                 <button
                                   type="button"
@@ -2879,7 +3508,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                             );
                           })}
                         </div>
-                      ) : !matchedArtist && matchingHistory.length === 0 && ytQuerySuggestions.length === 0 ? (
+                      ) : !matchedArtist && matchingHistory.length === 0 && ytQuerySuggestions.length === 0 && visiblePlaylists.length === 0 ? (
                         <div className="search-card-empty">
                           <span>No results found for "{searchQuery}"</span>
                         </div>
@@ -2916,6 +3545,40 @@ export function MainAppView({ userProfile, onSignOut }) {
                 <span className={`status-dot ${isOnline ? 'online' : 'offline'}`} />
               </div>
 
+              <div className="pc-notif-wrapper" ref={notifWrapperRef}>
+                <button
+                  type="button"
+                  className={`header-meta-pill pc-notif-bell-btn ${isNotifOpen || activeNav === 'notifications' ? 'active-view-pill' : ''}`}
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    setIsNotifOpen((prev) => !prev);
+                  }}
+                  title="Notifications & Shared Music"
+                  aria-expanded={isNotifOpen}
+                >
+                  <Bell size={15} />
+                  {shareState.unreadCount > 0 && (
+                    <span className="pc-bell-badge">
+                      {shareState.unreadCount > 99 ? '99+' : shareState.unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                <NotificationsPopoverCard
+                  isOpen={isNotifOpen}
+                  shareState={shareState}
+                  onPlayTrack={handlePlayTrack}
+                  onOpenPlaylist={handleOpenPlaylist}
+                  onAddTrackToPlaylist={(track) => setAddToPlaylistTrack(track)}
+                  onOpenFullInbox={() => {
+                    setIsNotifOpen(false);
+                    navigateTo('notifications');
+                  }}
+                  onClose={() => setIsNotifOpen(false)}
+                  onShowToast={showToast}
+                />
+              </div>
+
               {/* User Avatar with Profile Popover */}
               <div className="header-user-wrapper" ref={profileWrapperRef}>
                 <div
@@ -2924,8 +3587,8 @@ export function MainAppView({ userProfile, onSignOut }) {
                   title={userProfile?.email || 'User Account'}
                 >
                   <div className="user-avatar-badge">
-                    {userProfile?.photoURL ? (
-                      <img src={userProfile.photoURL} alt={userName} />
+                    {resolveAvatarUrl(userProfile?.photoURL) ? (
+                      <img src={resolveAvatarUrl(userProfile.photoURL)} alt={userName} />
                     ) : (
                       <span>{userName.charAt(0).toUpperCase()}</span>
                     )}
@@ -2938,12 +3601,22 @@ export function MainAppView({ userProfile, onSignOut }) {
                 {isProfileMenuOpen && (
                   <div className="header-user-popover" onClick={(e) => e.stopPropagation()}>
                     <div className="popover-user-info">
-                      <div className="popover-avatar-circle">
-                        {userProfile?.photoURL ? (
-                          <img src={userProfile.photoURL} alt={userName} />
+                      <div
+                        className="popover-avatar-circle pc-popover-avatar-edit"
+                        onClick={() => {
+                          setIsProfileMenuOpen(false);
+                          setIsPhotoModalOpen(true);
+                        }}
+                        title="Change profile photo"
+                      >
+                        {resolveAvatarUrl(userProfile?.photoURL) ? (
+                          <img src={resolveAvatarUrl(userProfile.photoURL)} alt={userName} />
                         ) : (
                           userName.charAt(0).toUpperCase()
                         )}
+                        <span className="pc-popover-cam-chip">
+                          <Camera size={11} />
+                        </span>
                       </div>
                       <div className="popover-meta">
                         <span className="popover-name">{userName}</span>
@@ -2956,6 +3629,35 @@ export function MainAppView({ userProfile, onSignOut }) {
                     </div>
                     <div className="popover-divider" />
                     <div className="popover-actions-list">
+                      <button
+                        type="button"
+                        className="btn-popover-action"
+                        onClick={() => {
+                          setIsProfileMenuOpen(false);
+                          setIsPhotoModalOpen(true);
+                        }}
+                        title="Change profile photo"
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <Camera size={15} />
+                          <span>Profile Picture</span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-popover-action"
+                        onClick={() => {
+                          setIsProfileMenuOpen(false);
+                          setIsFeedbackOpen(true);
+                        }}
+                        title="Send a report or feature request"
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <MessageSquare size={15} />
+                          <span>Report / Feedback</span>
+                        </div>
+                      </button>
+
                       <button
                         type="button"
                         className="btn-popover-action btn-popover-equalizer"
@@ -3036,7 +3738,22 @@ export function MainAppView({ userProfile, onSignOut }) {
 
               {/* Mood Filter Chips */}
               <div className="category-filter-bar">
-                {['All', 'Energize', 'Workout', 'Relax', 'Focus', 'Commute', 'Party'].map((filter) => (
+                <button
+                  type="button"
+                  className={`filter-chip ${activeMood === 'All' ? 'active' : ''}`}
+                  onClick={() => setActiveMood('All')}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  className={`filter-chip is-mix-pill ${isMixBuilderOpen ? 'is-open' : ''}`}
+                  onClick={() => setIsMixBuilderOpen(true)}
+                  title="Create Custom Mix"
+                >
+                  Mix
+                </button>
+                {['Energize', 'Workout', 'Relax', 'Focus', 'Commute', 'Party'].map((filter) => (
                   <button
                     key={filter}
                     type="button"
@@ -3079,7 +3796,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                             <span className="quick-pick-title">{track.title}</span>
                             <span className="quick-pick-artist">{track.artist}</span>
                           </div>
-                          <span className="quick-pick-duration">{track.durationFormatted || '3:30'}</span>
+                          <span className="quick-pick-duration">{formatTrackDuration(track)}</span>
                         </div>
                       ))}
                     </div>
@@ -3164,7 +3881,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                               <span className="quick-pick-title">{track.title}</span>
                               <span className="quick-pick-artist">{track.artist}</span>
                             </div>
-                            <span className="quick-pick-duration">{track.durationFormatted || '3:30'}</span>
+                            <span className="quick-pick-duration">{formatTrackDuration(track)}</span>
                             <button
                               type="button"
                               className="btn-track-menu qp-menu-btn"
@@ -3239,7 +3956,9 @@ export function MainAppView({ userProfile, onSignOut }) {
                           <div className="card-thumb-wrap">
                             <img src={track.cover} alt={track.title} loading="lazy" />
                             <span className="card-badge-tag">TOP HIT</span>
-                            <span className="card-duration-badge">{track.durationFormatted || '3:30'}</span>
+                            {formatTrackDuration(track) && (
+                              <span className="card-duration-badge">{formatTrackDuration(track)}</span>
+                            )}
                             <div className="card-hover-play">
                               <Play size={18} fill="#111" />
                             </div>
@@ -3432,12 +4151,15 @@ export function MainAppView({ userProfile, onSignOut }) {
                     className={`video-viewport ${playerMode === 'video' ? 'viewport-video-visible' : 'viewport-audio-hidden'}`}
                   >
                     <YouTubePlayerHost
+                      ref={playerHostRef}
                       videoId={currentTrack?.videoId || currentTrack?.youtubeId || (typeof currentTrack?.id === 'string' && currentTrack?.id.startsWith('yt-') ? currentTrack.id.replace('yt-', '') : currentTrack?.id)}
                       isPlaying={isPlaying}
                       volume={volume}
                       isMuted={isMuted}
                       playerMode={playerMode}
+                      isCrossfading={isCrossfading}
                       onReady={(player) => {
+                        ytPlayerRef.current = player;
                         setYtPlayer(player);
                         if (isRestoredSessionRef.current && currentTrackRef.current?.videoId) {
                           try {
@@ -3446,7 +4168,6 @@ export function MainAppView({ userProfile, onSignOut }) {
                               videoId: currentTrackRef.current.videoId,
                               startSeconds: startSec
                             });
-                            player.pauseVideo();
                           } catch {}
                           isRestoredSessionRef.current = false;
                         } else if (currentTrackRef.current?.videoId) {
@@ -3458,6 +4179,17 @@ export function MainAppView({ userProfile, onSignOut }) {
                           try {
                             player.pauseVideo();
                           } catch {}
+                        }
+                      }}
+                      onStandbyStateChange={(state) => {
+                        if ((state === 5 || state === 1) && mixPreparedRef.current.key) {
+                          mixPreparedRef.current.ready = true;
+                        }
+                      }}
+                      onStandbyError={() => {
+                        if (mixPreparedRef.current.key) {
+                          mixPreparedRef.current.errored = true;
+                          mixPreparedRef.current.ready = false;
                         }
                       }}
                       onStateChange={(state, player) => {
@@ -3482,12 +4214,37 @@ export function MainAppView({ userProfile, onSignOut }) {
                             try { activeYT.playVideo(); } catch {}
                           }
                         } else if (state === 0) { // ENDED
+                          if (isCrossfadingRef.current) return;
                           handleNextTrack();
                         }
                       }}
                       onTimeUpdate={(cur, dur) => {
                         if (!isScrubbingRef.current && !isSeekingRef.current) {
                           setCurrentTime(cur);
+
+                          // Genuine listening telemetry + active dual-deck crossfade progression
+                          const activeTrack = currentTrackRef.current;
+                          if (activeTrack && isPlayingRef.current) {
+                            tickMixCrossfade(cur, dur);
+                            if (!playTelemetryRef.current || playTelemetryRef.current.track?.videoId !== activeTrack.videoId) {
+                              resetPlayTelemetry(activeTrack);
+                            }
+                            const t = playTelemetryRef.current;
+                            if (t) {
+                              const delta = cur - (t.lastPosSec || 0);
+                              if (delta > 0 && delta <= 4) {
+                                t.accumulatedSec += delta;
+                              }
+                              t.lastPosSec = cur;
+                              const trackDur = Number(dur || t.track.duration || durationRef.current) || 210;
+                              const thresholdSec = trackDur > 0 ? Math.min(28, Math.max(10, Math.round(trackDur * 0.45))) : 25;
+                              if (!t.verifiedListenLogged && t.accumulatedSec >= thresholdSec) {
+                                t.verifiedListenLogged = true;
+                                desktopTasteEngine.recordPlay(t.track);
+                              }
+                            }
+                          }
+
                           // Periodic session persistence every 2 seconds while playing
                           const now = Date.now();
                           if (now - lastSessionSaveTimeRef.current > 2000) {
@@ -4039,6 +4796,24 @@ export function MainAppView({ userProfile, onSignOut }) {
                   </div>
                 )}
 
+                {/* Personalized "For You" Auto-Mix Card (strictly hidden until >20 songs have >=10 non-skipped listens) */}
+                {(libraryFilter === 'All' || libraryFilter === 'Playlists') && forYouPlaylist?.isReady && (
+                  <div
+                    className="library-item-card"
+                    onClick={() => handleOpenPlaylist(forYouPlaylist)}
+                  >
+                    <div className="library-card-art">
+                      <PlaylistCoverArt playlist={forYouPlaylist} />
+                      <div className="card-hover-play">
+                        <Play size={20} fill="#111" />
+                      </div>
+                    </div>
+                    <h4 className="library-card-name">For You</h4>
+                    <span className="library-card-count">Auto mix • {forYouPlaylist.tracks.length} tracks</span>
+                    <p className="library-card-desc">{forYouPlaylist.description}</p>
+                  </div>
+                )}
+
                 {/* Custom User Playlists */}
                 {(libraryFilter === 'All' || libraryFilter === 'Playlists') &&
                   playlists.map((pl) => (
@@ -4063,6 +4838,47 @@ export function MainAppView({ userProfile, onSignOut }) {
           )}
 
           {/* ==============================================================
+              PAGE: MIX STUDIO
+              ============================================================== */}
+          {activeNav === 'mix-studio' && (
+            <MixStudioView
+              generatedResult={mixResult}
+              setupConfig={mixSetupConfig}
+              flipStartRect={mixFlipStartRect}
+              onFlipComplete={() => setMixFlipStartRect(null)}
+              currentTrack={currentTrack}
+              onRegenerated={(nextRes) => setMixResult(nextRes)}
+              onOpenBuilder={() => setIsMixBuilderOpen(true)}
+              onPlayMixQueue={(tracks, idx, fadeSec) => {
+                if (tracks[idx]) {
+                  handlePlayTrack(tracks[idx], true, tracks, {
+                    mixSession: true,
+                    crossfadeSec: fadeSec || DEFAULT_MIX_CROSSFADE_SEC
+                  });
+                }
+              }}
+              onToggleLike={handleToggleLike}
+              onOpenTrackMenu={handleOpenTrackMenu}
+              onOpenPlaylist={handleOpenPlaylist}
+              onBack={() => navigateTo('home')}
+              onShowToast={showToast}
+            />
+          )}
+
+          {/* ==============================================================
+              PAGE: NOTIFICATIONS INBOX
+              ============================================================== */}
+          {activeNav === 'notifications' && (
+            <NotificationsInboxView
+              shareState={shareState}
+              onPlayTrack={handlePlayTrack}
+              onOpenPlaylist={handleOpenPlaylist}
+              onAddTrackToPlaylist={(track) => setAddToPlaylistTrack(track)}
+              onShowToast={showToast}
+            />
+          )}
+
+          {/* ==============================================================
               PAGE 5: PLAYLIST DETAIL VIEW
               ============================================================== */}
           {activeNav === 'playlist-detail' && selectedPlaylist && (
@@ -4082,7 +4898,12 @@ export function MainAppView({ userProfile, onSignOut }) {
                     <button
                       type="button"
                       className="custom-pl-cover-play"
-                      onClick={() => handlePlayTrack(selectedPlaylist.tracks[0], true, selectedPlaylist.tracks)}
+                      onClick={() => {
+                        const mixOpts = (selectedPlaylist.isMixPlaylist || Number(selectedPlaylist.crossfadeSec) > 0)
+                          ? { mixSession: true, crossfadeSec: Number(selectedPlaylist.crossfadeSec) || DEFAULT_MIX_CROSSFADE_SEC }
+                          : {};
+                        handlePlayTrack(selectedPlaylist.tracks[0], true, selectedPlaylist.tracks, mixOpts);
+                      }}
                       title="Play all tracks"
                     >
                       <Play size={22} fill="#111" />
@@ -4096,6 +4917,10 @@ export function MainAppView({ userProfile, onSignOut }) {
                       {selectedPlaylist.isLikedFolder ? (
                         <>
                           <Heart size={12} fill="#FFF" color="#FFF" /> Liked Music
+                        </>
+                      ) : selectedPlaylist.isForYouFolder ? (
+                        <>
+                          <Sparkles size={12} /> For You Mix
                         </>
                       ) : (
                         <>
@@ -4134,7 +4959,10 @@ export function MainAppView({ userProfile, onSignOut }) {
                       disabled={!selectedPlaylist.tracks || selectedPlaylist.tracks.length === 0}
                       onClick={() => {
                         if (selectedPlaylist.tracks?.length > 0) {
-                          handlePlayTrack(selectedPlaylist.tracks[0], true, selectedPlaylist.tracks);
+                          const mixOpts = (selectedPlaylist.isMixPlaylist || Number(selectedPlaylist.crossfadeSec) > 0)
+                            ? { mixSession: true, crossfadeSec: Number(selectedPlaylist.crossfadeSec) || DEFAULT_MIX_CROSSFADE_SEC }
+                            : {};
+                          handlePlayTrack(selectedPlaylist.tracks[0], true, selectedPlaylist.tracks, mixOpts);
                         }
                       }}
                     >
@@ -4148,8 +4976,17 @@ export function MainAppView({ userProfile, onSignOut }) {
                       disabled={!selectedPlaylist.tracks || selectedPlaylist.tracks.length === 0}
                       onClick={() => {
                         if (selectedPlaylist.tracks?.length > 0) {
-                          handleToggleShuffle();
-                          handlePlayTrack(selectedPlaylist.tracks[0], true, selectedPlaylist.tracks);
+                          const mixOpts = (selectedPlaylist.isMixPlaylist || Number(selectedPlaylist.crossfadeSec) > 0)
+                            ? { mixSession: true, crossfadeSec: Number(selectedPlaylist.crossfadeSec) || DEFAULT_MIX_CROSSFADE_SEC }
+                            : {};
+                          const poolCopy = [...selectedPlaylist.tracks];
+                          for (let i = poolCopy.length - 1; i > 0; i--) {
+                            const j = Math.floor(Math.random() * (i + 1));
+                            [poolCopy[i], poolCopy[j]] = [poolCopy[j], poolCopy[i]];
+                          }
+                          setIsShuffle(true);
+                          playerStore.updateSettings({ isShuffle: true });
+                          handlePlayTrack(poolCopy[0], true, poolCopy, mixOpts);
                         }
                       }}
                     >
@@ -4157,7 +4994,70 @@ export function MainAppView({ userProfile, onSignOut }) {
                       <span>Shuffle</span>
                     </button>
 
-                    {!selectedPlaylist.isLikedFolder && (
+                    {selectedPlaylist.isRemotePlaylist && selectedPlaylist.tracks?.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-cpl-secondary"
+                        onClick={() => {
+                          const browseKey = selectedPlaylist.browseId || selectedPlaylist.id;
+                          const alreadySaved = playlists.find((p) => p?.sourceBrowseId === browseKey);
+                          if (alreadySaved) {
+                            showToast(`"${alreadySaved.title}" is already in your Library`);
+                            return;
+                          }
+                          const saved = playerStore.createPlaylist(
+                            selectedPlaylist.title || 'Saved Playlist',
+                            selectedPlaylist.description || 'Saved from YouTube Music',
+                            { cover: selectedPlaylist.cover || '', sourceBrowseId: browseKey }
+                          );
+                          playerStore.addTracksToPlaylist(saved.id, selectedPlaylist.tracks);
+                          showToast(`Saved "${saved.title}" (${selectedPlaylist.tracks.length} songs) to Library`);
+                        }}
+                      >
+                        <Plus size={15} />
+                        <span>
+                          {playlists.some((p) => p?.sourceBrowseId === (selectedPlaylist.browseId || selectedPlaylist.id))
+                            ? 'In Library'
+                            : 'Save to Library'}
+                        </span>
+                      </button>
+                    )}
+
+                    {selectedPlaylist.isForYouFolder && selectedPlaylist.tracks?.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-cpl-secondary"
+                        onClick={() => {
+                          const d = new Date();
+                          const shortDate = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+                          const copied = playerStore.createPlaylist(
+                            `For You • ${shortDate}`,
+                            'Saved snapshot from MUSE For You mix',
+                            { cover: selectedPlaylist.tracks[0]?.cover || '' }
+                          );
+                          playerStore.addTracksToPlaylist(copied.id, selectedPlaylist.tracks);
+                          showToast(`Saved "${copied.title}" (${selectedPlaylist.tracks.length} songs) to Library`);
+                        }}
+                        title="Save snapshot to your Playlists"
+                      >
+                        <Plus size={15} />
+                        <span>Save Copy</span>
+                      </button>
+                    )}
+
+                    {!selectedPlaylist.isForYouFolder && selectedPlaylist.tracks?.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-cpl-secondary"
+                        onClick={() => setShareModalPayload({ type: 'playlist', playlist: selectedPlaylist })}
+                        title="Send playlist to a friend on MUSE"
+                      >
+                        <Share2 size={15} />
+                        <span>Share</span>
+                      </button>
+                    )}
+
+                    {!selectedPlaylist.isLikedFolder && !selectedPlaylist.isForYouFolder && (
                       <button
                         type="button"
                         className="btn-cpl-delete"
@@ -4343,7 +5243,12 @@ export function MainAppView({ userProfile, onSignOut }) {
                             <div
                               key={`cpl-track-${track.videoId || track.id}-${idx}`}
                               className={`custom-pl-track-row ${isTrackActive ? 'is-active-row' : ''}`}
-                              onClick={() => handlePlayTrack(track, true, filtered)}
+                              onClick={() => {
+                                const mixOpts = (selectedPlaylist.isMixPlaylist || Number(selectedPlaylist.crossfadeSec) > 0)
+                                  ? { mixSession: true, crossfadeSec: Number(selectedPlaylist.crossfadeSec) || DEFAULT_MIX_CROSSFADE_SEC }
+                                  : {};
+                                handlePlayTrack(track, true, filtered, mixOpts);
+                              }}
                             >
                               <span className="cpl-col-idx">
                                 {isCurrentlyPlaying ? (
@@ -4376,7 +5281,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                                 <span>{track.artist}</span>
                               </div>
                               <span className="cpl-col-time cpl-duration-text">
-                                {track.durationFormatted || '3:30'}
+                                {formatTrackDuration(track)}
                               </span>
                               <div className="cpl-col-actions" onClick={(e) => e.stopPropagation()}>
                                 <button
@@ -4399,7 +5304,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                                 >
                                   <MoreVertical size={14} />
                                 </button>
-                                {!selectedPlaylist.isLikedFolder && (
+                                {!selectedPlaylist.isLikedFolder && !selectedPlaylist.isForYouFolder && (
                                   <button
                                     type="button"
                                     className="btn-cpl-row-action btn-cpl-remove"
@@ -4419,6 +5324,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                 })()}
 
                 {/* FIND MORE SONGS FOR THIS PLAYLIST (LIVE YOUTUBE MUSIC SEARCH) */}
+                {!selectedPlaylist.isForYouFolder && (
                 <div className="custom-pl-live-search-section">
                   <div className="pl-search-add-header">
                     <div className="pl-search-add-title-cluster">
@@ -4495,7 +5401,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                               <span className="pl-sr-title" title={sTrack.title}>{sTrack.title}</span>
                               <span className="pl-sr-artist" title={sTrack.artist}>{sTrack.artist}</span>
                             </div>
-                            <span className="pl-sr-dur">{sTrack.durationFormatted || '3:30'}</span>
+                            <span className="pl-sr-dur">{formatTrackDuration(sTrack)}</span>
                             <button
                               type="button"
                               className={`btn-pl-sr-add ${isAlreadyIn ? 'is-added' : ''}`}
@@ -4519,6 +5425,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                     </div>
                   ) : null}
                 </div>
+                )}
               </div>
             )}
 
@@ -4727,7 +5634,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                           </div>
                           <span className="col-album">{track.artist}</span>
                           <span className="col-album">{track.album || 'Official Music'}</span>
-                          <span className="col-duration">{track.durationFormatted || '3:30'}</span>
+                          <span className="col-duration">{formatTrackDuration(track)}</span>
                           <div className="recent-row-actions">
                             <button
                               type="button"
@@ -4850,21 +5757,26 @@ export function MainAppView({ userProfile, onSignOut }) {
                         ref={isCurrentlyPlaying ? activeQueueItemRef : null}
                         className={`dock-queue-item ${isCurrentlyPlaying ? 'active-playing' : ''}`}
                         onClick={() => {
+                          cancelMixCrossfade({ resetSession: false });
                           userRequestedPauseRef.current = false;
                           markTransitioning();
+                          const livePrimary = getLivePrimaryPlayer();
                           const resolvedVid = track.videoId || track.youtubeId || (typeof track.id === 'string' && track.id.startsWith('yt-') ? track.id.replace('yt-', '') : track.id);
-                          if (currentTrack?.videoId === resolvedVid && ytPlayer && typeof ytPlayer.seekTo === 'function') {
+                          if (currentTrack?.videoId === resolvedVid && livePrimary && typeof livePrimary.seekTo === 'function') {
                             setCurrentTime(0);
                             try {
-                              ytPlayer.seekTo(0, true);
-                              ytPlayer.playVideo();
+                              livePrimary.seekTo(0, true);
+                              livePrimary.playVideo();
                             } catch {}
                             setIsPlaying(true);
                             return;
                           }
+                          finalizePlayTelemetry(false);
                           setQueueIndex(qIdx);
                           queueIndexRef.current = qIdx;
+                          playNextCountRef.current = 0;
                           const normTrack = { ...track, videoId: resolvedVid };
+                          resetPlayTelemetry(normTrack);
                           setCurrentTrack(normTrack);
                           currentTrackRef.current = normTrack;
                           if (normTrack.duration && Number(normTrack.duration) > 0) {
@@ -4873,10 +5785,11 @@ export function MainAppView({ userProfile, onSignOut }) {
                           setIsPlaying(true);
                           setCurrentTime(0);
                           persistPlaybackSession(0, normTrack, queue, qIdx);
-                          if (ytPlayer && typeof ytPlayer.loadVideoById === 'function' && normTrack.videoId) {
+                          if (livePrimary && typeof livePrimary.loadVideoById === 'function' && normTrack.videoId) {
+                            playerHostRef.current?.syncLoadedVideoId?.(normTrack.videoId);
                             try {
-                              ytPlayer.loadVideoById(normTrack.videoId, 0);
-                              ytPlayer.playVideo();
+                              livePrimary.loadVideoById(normTrack.videoId, 0);
+                              livePrimary.playVideo();
                             } catch (err) {}
                           }
                         }}
@@ -4895,7 +5808,7 @@ export function MainAppView({ userProfile, onSignOut }) {
                           <span className="queue-track-title">{track.title}</span>
                           <span className="queue-track-artist">{track.artist}</span>
                         </div>
-                        <span className="queue-track-time">{track.durationFormatted || '3:30'}</span>
+                        <span className="queue-track-time">{formatTrackDuration(track)}</span>
                         <button
                           type="button"
                           className="btn-track-menu queue-item-menu-btn"
@@ -5021,7 +5934,11 @@ export function MainAppView({ userProfile, onSignOut }) {
                         <div className="related-info">
                           <span className="related-title">{rel.title}</span>
                           <span className="related-artist">{rel.artist}</span>
-                          <span className="related-views">{rel.views}</span>
+                          <span className="related-views">
+                            {formatTrackDuration(rel)
+                              ? `${rel.views ? `${rel.views} • ` : ''}${formatTrackDuration(rel)}`
+                              : rel.views}
+                          </span>
                         </div>
                       </div>
                     ))}
@@ -5407,6 +6324,17 @@ export function MainAppView({ userProfile, onSignOut }) {
             >
               <FolderPlus size={15} />
               <span>Add to Playlist...</span>
+            </button>
+            <button
+              type="button"
+              className="track-menu-item"
+              onClick={() => {
+                setShareModalPayload({ type: 'track', track: trackMenu.track });
+                setTrackMenu(null);
+              }}
+            >
+              <Send size={15} />
+              <span>Share with Friend...</span>
             </button>
           </div>
         </>
@@ -5912,6 +6840,66 @@ export function MainAppView({ userProfile, onSignOut }) {
         onSave={handleSaveArtists}
         onPausePlayback={handlePausePlayback}
         isSaving={isSavingArtists}
+      />
+
+      {/* Share Track / Playlist to MUSE Friend Modal */}
+      <ShareToFriendModal
+        payload={shareModalPayload}
+        userProfile={userProfile}
+        onClose={() => setShareModalPayload(null)}
+        onShowToast={showToast}
+      />
+
+      {/* Spotify-Style Profile Picture Cropper & Backblaze B2 Upload Modal */}
+      <ProfilePhotoModal
+        isOpen={isPhotoModalOpen}
+        userProfile={userProfile}
+        onUpload={(dataUrl) => authService.updateProfilePhoto(dataUrl)}
+        onRemove={() => authService.removeProfilePhoto()}
+        onClose={() => setIsPhotoModalOpen(false)}
+        onShowToast={showToast}
+      />
+
+      <ReportFeedbackModal
+        isOpen={isFeedbackOpen}
+        userProfile={userProfile}
+        onClose={() => setIsFeedbackOpen(false)}
+        onShowToast={showToast}
+      />
+
+      {/* Google Material 3 Create Mix Module */}
+      <MixBuilderModal
+        isOpen={isMixBuilderOpen}
+        onClose={() => setIsMixBuilderOpen(false)}
+        userArtists={userArtists}
+        savedSetup={mixSetupConfig}
+        onMixGenerated={(result, config, startRect) => {
+          setMixFlipStartRect(startRect || null);
+          setMixResult(result);
+          setMixSetupConfig(config);
+          navigateTo('mix-studio');
+        }}
+        onShowToast={showToast}
+      />
+
+      {/* Floating Incoming Share Card Toast */}
+      <IncomingShareToastCard
+        notif={incomingShareCard}
+        onPlay={async (notif) => {
+          setIncomingShareCard(null);
+          await desktopShareService.markAsRead(notif.id);
+          if (notif.type === 'playlist' && notif.playlist?.tracks?.length) {
+            handlePlayTrack(notif.playlist.tracks[0], true, notif.playlist.tracks);
+          } else if (notif.track) {
+            handlePlayTrack(notif.track, true);
+          }
+        }}
+        onOpenInbox={(notif) => {
+          setIncomingShareCard(null);
+          if (notif?.id) desktopShareService.markAsRead(notif.id);
+          navigateTo('notifications');
+        }}
+        onDismiss={() => setIncomingShareCard(null)}
       />
     </div>
   );

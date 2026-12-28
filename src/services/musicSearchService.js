@@ -1,6 +1,12 @@
 // Enterprise Live Music Search Service (Worldwide Catalog, Ad-Free YouTube Playback & Real Artist Face Portraits)
 import { DEFAULT_FALLBACK_COVER, SAMPLE_TRACKS } from '../data/samples.js';
 import { resolveApiUrl } from '../config/api.js';
+import {
+  parseDurationSec,
+  isCompilationOrMegaMixTrack
+} from '../../shared/trackUtils.js';
+
+export { parseDurationSec, isCompilationOrMegaMixTrack };
 
 const YT_ID_CACHE_STORAGE_KEY = 'muse_yt_id_cache_v1';
 const YT_ID_CACHE_MAX = 300;
@@ -29,6 +35,9 @@ function extractFirstVideoIdFromInnerTube(data, excludeId = null) {
       const item = wrapper?.musicResponsiveListItemRenderer || wrapper;
       if (!item) continue;
       const flex0 = item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+      const title = flex0.map((r) => r.text).join('').trim();
+      const durText = item.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.[0]?.text || '';
+      const durSec = parseDurationSec(durText);
       const playBtn = item.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer;
       const vid =
         item.playlistItemData?.videoId ||
@@ -36,6 +45,9 @@ function extractFirstVideoIdFromInnerTube(data, excludeId = null) {
         item.onTap?.watchEndpoint?.videoId ||
         flex0[0]?.navigationEndpoint?.watchEndpoint?.videoId;
       if (vid && /^[a-zA-Z0-9_-]{11}$/.test(vid) && vid !== excludeId) {
+        if (isCompilationOrMegaMixTrack({ title, duration: durSec, durationFormatted: durText })) {
+          continue;
+        }
         return vid;
       }
     }
@@ -90,6 +102,7 @@ export class MusicSearchService {
     this.artistCache = new Map();
     this.youtubeVideoCache = new Map();
     this.pendingYouTubeLookups = new Map();
+    this._itunesBlockedUntil = 0;
     this.hydrateYouTubeCache();
   }
 
@@ -124,9 +137,23 @@ export class MusicSearchService {
       return this.trackCache.get(trimmed);
     }
 
+    if (Date.now() < (this._itunesBlockedUntil || 0)) {
+      return [];
+    }
+
+    let timeoutId = null;
     try {
+      const controller = new AbortController();
+      timeoutId = setTimeout(() => controller.abort(), 5000);
       // Primary: Worldwide music search API (real tracks, real artists, real albums)
-      const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(trimmed)}&media=music&entity=song&limit=35`);
+      const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(trimmed)}&media=music&entity=song&limit=35`, {
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+      if (res.status === 429) {
+        this._itunesBlockedUntil = Date.now() + 60000;
+        return [];
+      }
       if (!res.ok) throw new Error('Search request failed');
 
       const data = await res.json();
@@ -156,7 +183,10 @@ export class MusicSearchService {
       this.trackCache.set(trimmed, results);
       return results;
     } catch (err) {
-      console.warn('Worldwide search error, returning empty', err);
+      if (timeoutId) clearTimeout(timeoutId);
+      if (err?.name !== 'AbortError') {
+        console.warn('Worldwide search error, returning empty', err);
+      }
       return [];
     }
   }

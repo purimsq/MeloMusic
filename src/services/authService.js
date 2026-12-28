@@ -11,6 +11,8 @@ import {
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { Storage, getOrCreateDeviceId } from './storage.js';
 import { networkService } from './networkService.js';
+import { shareService } from './shareService.js';
+import { tasteEngine } from './tasteEngine.js';
 import { resolveApiUrl } from '../config/api.js';
 
 const MAX_CONCURRENT_DEVICES = 5; // Supports at least 3+ shared users simultaneously
@@ -149,6 +151,14 @@ class AuthService {
     if (Array.isArray(data.recentActivity)) {
       Storage.setRecentHistoryFromCloud(data.recentActivity);
     }
+    if (data.tasteProfile && typeof data.tasteProfile === 'object') {
+      tasteEngine.mergeFromCloud(data.tasteProfile);
+    } else {
+      tasteEngine.seedFromLibraryIfSparse();
+    }
+    if (Array.isArray(data.feedbackSentAt)) {
+      Storage.setFeedbackSentAtFromCloud(data.feedbackSentAt, user.uid);
+    }
 
     const hasPlaylistTracks = Array.isArray(data.playlists) &&
       data.playlists.some(pl => Array.isArray(pl?.tracks) && pl.tracks.length > 0);
@@ -166,7 +176,7 @@ class AuthService {
       uid: user.uid,
       name: data.name || user.displayName || (user.email ? user.email.split('@')[0] : 'Music Lover'),
       email: user.email || data.email,
-      photoURL: data.photoURL || user.photoURL || null,
+      photoURL: data.photoCleared ? null : (data.photoURL || user.photoURL || null),
       isLoggedIn: true,
       favoriteArtists: artists,
       createdAt: data.createdAt || Date.now(),
@@ -176,6 +186,7 @@ class AuthService {
     this.userProfile = profile;
     this._persistLocalAuthSession(profile);
     Storage.setCloudHydratedUid(user.uid);
+    shareService.syncPublicProfile(user, profile).catch(() => {});
     return profile;
   }
 
@@ -185,6 +196,7 @@ class AuthService {
     }
     this.unsubscribeCloudDoc = null;
     this.activeCloudUid = null;
+    shareService.stopNotificationsListener();
   }
 
   startCloudRealtimeSync(user) {
@@ -193,6 +205,7 @@ class AuthService {
 
     this.stopCloudRealtimeSync();
     this.activeCloudUid = user.uid;
+    shareService.startNotificationsListener(user.uid);
     const myDeviceId = getOrCreateDeviceId();
     const userRef = doc(db, 'users', user.uid);
 
@@ -226,6 +239,8 @@ class AuthService {
             this._persistLocalAuthSession(profile);
           }
           this.startCloudRealtimeSync(user);
+          shareService.syncPublicProfile(user, profile || this.userProfile).catch(() => {});
+          shareService.startNotificationsListener(user.uid);
           Storage.flushPendingCloudSync().catch(() => {});
           this.flushPendingWelcomeEmail().catch(() => {});
         } else {
@@ -284,7 +299,8 @@ class AuthService {
             favoriteArtists: Storage.getFavoriteArtists(),
             likedSongs: Storage.getLikedSongs(),
             playlists: Storage.getPlaylists(),
-            recentActivity: Storage.getRecentHistory().slice(0, 34),
+            recentActivity: Storage.getRecentHistory().slice(0, 50),
+            tasteProfile: tasteEngine.exportCompactCloudPayload(),
             activeDevices,
             lastUpdatedByDeviceId: getOrCreateDeviceId(),
             createdAt: Date.now(),
@@ -298,6 +314,7 @@ class AuthService {
             Storage.setFavoriteArtistsFromCloud(newProfile.favoriteArtists);
           }
           this.startCloudRealtimeSync(user);
+          shareService.syncPublicProfile(user, newProfile).catch(() => {});
           return newProfile;
         }
       } catch (err) {
@@ -599,7 +616,122 @@ class AuthService {
     this.currentUser = null;
     this.userProfile = null;
     Storage.clearSession();
+    tasteEngine.resetSessionCache();
     this.notifyListeners();
+  }
+
+  /**
+   * Uploads a cropped square avatar to private Backblaze B2 via /api/avatar and syncs across Auth, Firestore, and /profiles.
+   */
+  async updateProfilePhoto(imageDataUrl) {
+    if (!networkService.isOnline && !navigator.onLine) {
+      throw new Error('Internet connection required to upload a profile photo.');
+    }
+    const user = auth?.currentUser;
+    const currentProfile = this.userProfile || Storage.getUserProfile();
+    if (!user?.uid || currentProfile?.isGuest) {
+      throw new Error('Sign in with a MUSE account to add a profile picture.');
+    }
+
+    const idToken = await user.getIdToken();
+    const res = await fetch(resolveApiUrl('/api/avatar'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: user.uid,
+        idToken,
+        imageDataUrl
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.photoURL) {
+      throw new Error(data?.error || `Upload failed (${res.status})`);
+    }
+
+    const nextPhotoUrl = data.photoURL;
+    const nextProfile = {
+      ...(currentProfile || {}),
+      uid: user.uid,
+      name: currentProfile?.name || user.displayName || 'MUSE Listener',
+      email: user.email || currentProfile?.email || '',
+      photoURL: nextPhotoUrl,
+      isLoggedIn: true
+    };
+
+    try {
+      await updateProfile(user, { photoURL: nextPhotoUrl });
+    } catch (e) {
+      console.warn('Firebase Auth updateProfile photo notice:', e?.message || e);
+    }
+
+    if (db) {
+      await setDoc(doc(db, 'users', user.uid), {
+        photoURL: nextPhotoUrl,
+        photoCleared: false,
+        updatedAt: Date.now()
+      }, { merge: true }).catch(() => {});
+    }
+
+    this.userProfile = nextProfile;
+    this._persistLocalAuthSession(nextProfile);
+    await shareService.syncPublicProfile(user, nextProfile);
+    this.notifyListeners();
+    return nextProfile;
+  }
+
+  /**
+   * Deletes the current user's Backblaze B2 avatar and clears photoURL across Auth, Firestore, and /profiles.
+   */
+  async removeProfilePhoto() {
+    if (!networkService.isOnline && !navigator.onLine) {
+      throw new Error('Internet connection required to remove your profile photo.');
+    }
+    const user = auth?.currentUser;
+    const currentProfile = this.userProfile || Storage.getUserProfile();
+    if (!user?.uid || currentProfile?.isGuest) {
+      throw new Error('Sign in with a MUSE account to edit your profile picture.');
+    }
+
+    try {
+      const idToken = await user.getIdToken();
+      await fetch(resolveApiUrl('/api/avatar'), {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid: user.uid, idToken })
+      });
+    } catch (e) {
+      console.warn('B2 avatar delete notice:', e?.message || e);
+    }
+
+    const nextProfile = {
+      ...(currentProfile || {}),
+      uid: user.uid,
+      name: currentProfile?.name || user.displayName || 'MUSE Listener',
+      email: user.email || currentProfile?.email || '',
+      photoURL: null,
+      isLoggedIn: true
+    };
+
+    try {
+      await updateProfile(user, { photoURL: '' });
+    } catch (e) {
+      console.warn('Firebase Auth clear photo notice:', e?.message || e);
+    }
+
+    if (db) {
+      await setDoc(doc(db, 'users', user.uid), {
+        photoURL: null,
+        photoCleared: true,
+        updatedAt: Date.now()
+      }, { merge: true }).catch(() => {});
+    }
+
+    this.userProfile = nextProfile;
+    this._persistLocalAuthSession(nextProfile);
+    await shareService.syncPublicProfile(user, nextProfile);
+    this.notifyListeners();
+    return nextProfile;
   }
 
   subscribe(callback) {

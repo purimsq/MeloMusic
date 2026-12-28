@@ -32,9 +32,24 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   let isStageKaraoke = false;
   let activeLyricIndex = -1;
   let currentLyricsData = null;
+  let isCoverFill = (() => {
+    try { return localStorage.getItem('muse_player_cover_fill') === '1'; } catch { return false; }
+  })();
 
   container.innerHTML = `
-    <div class="view view-player ytm-player-view ${audioEngine.isPlaying ? 'is-playing-waves' : ''}" id="view-player" style="--wave-c1: #4F8EF7; --wave-c2: #9B6DF3;">
+    <div class="view view-player ytm-player-view ${audioEngine.isPlaying ? 'is-playing-waves' : ''} ${isCoverFill ? 'is-cover-fill' : ''}" id="view-player" style="--wave-c1: #4F8EF7; --wave-c2: #9B6DF3;">
+      <!-- YouTube Music Style Full-Bleed Cover Fill Backdrop (Single-tap cover to toggle) -->
+      <div class="ytm-immersive-bg-layer" id="ytm-immersive-bg-layer" aria-hidden="true">
+        <img
+          class="ytm-immersive-cover-img ${audioEngine.isPlaying ? 'is-playing' : 'is-paused'}"
+          id="player-cover-immersive"
+          src="${currentTrack ? getTrackArtworkUrl(currentTrack) : DEFAULT_FALLBACK_COVER}"
+          onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'"
+          alt=""
+        />
+        <div class="ytm-immersive-scrim"></div>
+      </div>
+
       <!-- Dynamic Cover-Tinted Atmospheric Waves & Soft Mesh Background -->
       <div class="ytm-dynamic-wave-bg" aria-hidden="true">
         <div class="ytm-aura-orb ytm-aura-orb-1"></div>
@@ -42,14 +57,14 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
         <svg class="ytm-wave-svg" viewBox="0 0 1440 420" preserveAspectRatio="none">
           <defs>
             <linearGradient id="ytmWaveGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" style="stop-color: var(--wave-c1); stop-opacity: 0.24;" />
-              <stop offset="50%" style="stop-color: var(--wave-c2); stop-opacity: 0.18;" />
-              <stop offset="100%" style="stop-color: var(--wave-c1); stop-opacity: 0.24;" />
+              <stop offset="0%" style="stop-color: var(--wave-c1); stop-opacity: 0.42;" />
+              <stop offset="50%" style="stop-color: var(--wave-c2); stop-opacity: 0.32;" />
+              <stop offset="100%" style="stop-color: var(--wave-c1); stop-opacity: 0.42;" />
             </linearGradient>
             <linearGradient id="ytmWaveGrad2" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" style="stop-color: var(--wave-c2); stop-opacity: 0.18;" />
-              <stop offset="50%" style="stop-color: var(--wave-c1); stop-opacity: 0.22;" />
-              <stop offset="100%" style="stop-color: var(--wave-c2); stop-opacity: 0.18;" />
+              <stop offset="0%" style="stop-color: var(--wave-c2); stop-opacity: 0.30;" />
+              <stop offset="50%" style="stop-color: var(--wave-c1); stop-opacity: 0.38;" />
+              <stop offset="100%" style="stop-color: var(--wave-c2); stop-opacity: 0.30;" />
             </linearGradient>
           </defs>
           <path class="ytm-wave-path ytm-wave-path-1" fill="url(#ytmWaveGrad1)" d="M0,180 C180,100 360,260 540,180 C720,100 900,260 1080,180 C1260,100 1350,220 1440,180 L1440,420 L0,420 Z"></path>
@@ -224,6 +239,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   const centerSpinnerOverlay = container.querySelector('#ytm-center-spinner-overlay');
   const centerSpinnerLabel = container.querySelector('#ytm-center-spinner-label');
   const coverImg = container.querySelector('#player-cover-image');
+  const coverImmersiveImg = container.querySelector('#player-cover-immersive');
   const trackTitle = container.querySelector('#player-track-title');
   const trackTitleTrack = container.querySelector('#player-track-title-track');
   const trackTitlePrimary = container.querySelector('#player-track-title-primary');
@@ -379,6 +395,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
 
     if (artworkCarousel) artworkCarousel.style.display = isStageKaraoke ? 'none' : 'flex';
     if (karaokePanel) karaokePanel.style.display = isStageKaraoke ? 'flex' : 'none';
+    if (playerRoot) playerRoot.classList.toggle('is-karaoke-open', !!isStageKaraoke);
 
     if (btnStageKaraoke) {
       btnStageKaraoke.style.display = hasLyrics ? 'inline-flex' : 'none';
@@ -576,6 +593,10 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
       artworkCard.classList.toggle('is-playing', !!isPlaying);
       artworkCard.classList.toggle('is-paused', !isPlaying);
     }
+    if (coverImmersiveImg) {
+      coverImmersiveImg.classList.toggle('is-playing', !!isPlaying);
+      coverImmersiveImg.classList.toggle('is-paused', !isPlaying);
+    }
     if (!audioEngine.isLoadingTrack && playPauseBtn) {
       playPauseBtn.innerHTML = isPlaying ? Icons.pause(28) : Icons.play(28);
     }
@@ -594,9 +615,14 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     if (!track) return;
     setTrackTitleText(track.title || 'Unknown Title');
     if (artistName) artistName.textContent = track.artist || 'Unknown Artist';
+    const nextArtUrl = getTrackArtworkUrl(track);
     if (coverImg) {
       coverImg.src = DEFAULT_FALLBACK_COVER;
-      coverImg.src = getTrackArtworkUrl(track);
+      coverImg.src = nextArtUrl;
+    }
+    if (coverImmersiveImg) {
+      coverImmersiveImg.src = DEFAULT_FALLBACK_COVER;
+      coverImmersiveImg.src = nextArtUrl;
     }
     activeLyricIndex = -1;
     currentLyricsData = null;
@@ -920,6 +946,16 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
 
   let lastCoverTapAt = 0;
   let lastTouchEndAt = 0;
+  let singleTapTimer = null;
+
+  const toggleCoverFill = () => {
+    if (isPlayerCleanedUp || isStageKaraoke) return;
+    isCoverFill = !isCoverFill;
+    try { localStorage.setItem('muse_player_cover_fill', isCoverFill ? '1' : '0'); } catch {}
+    if (playerRoot) {
+      playerRoot.classList.toggle('is-cover-fill', isCoverFill);
+    }
+  };
 
   const triggerDoubleTapLike = async () => {
     if (!audioEngine.currentTrack || isStageKaraoke) return;
@@ -928,12 +964,13 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
       heartBtn.classList.toggle('liked', liked);
       heartBtn.innerHTML = Icons.heart(23, liked);
     }
-    if (artworkCard) {
-      artworkCard.querySelector('.ytm-cover-like-burst')?.remove();
+    const burstHost = isCoverFill ? artworkStageEl : artworkCard;
+    if (burstHost) {
+      burstHost.querySelector('.ytm-cover-like-burst')?.remove();
       const burst = document.createElement('div');
       burst.className = `ytm-cover-like-burst ${liked ? '' : 'is-unlike'}`;
       burst.innerHTML = Icons.heart(72, liked);
-      artworkCard.appendChild(burst);
+      burstHost.appendChild(burst);
       setTimeout(() => burst.remove(), 700);
     }
   };
@@ -944,16 +981,47 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     const axis = gestAxis;
     gestAxis = null;
 
-    if (!axis && !gestFromTopBar && !isStageKaraoke && e?.type === 'touchend') {
-      lastTouchEndAt = Date.now();
-      const tapOnCard = e.target?.closest?.('#ytm-artwork-card');
-      if (tapOnCard) {
-        if (lastTouchEndAt - lastCoverTapAt < 320) {
-          lastCoverTapAt = 0;
-          triggerDoubleTapLike();
-        } else {
-          lastCoverTapAt = lastTouchEndAt;
+    if (!axis && !gestFromTopBar && !isStageKaraoke) {
+      const now = Date.now();
+      const tapOnCoverArea = Boolean(
+        e?.target?.closest?.('#ytm-artwork-card') ||
+        (isCoverFill && e?.target?.closest?.('#ytm-artwork-stage'))
+      );
+      if (e?.type === 'touchend') {
+        lastTouchEndAt = now;
+        if (tapOnCoverArea) {
+          if (now - lastCoverTapAt < 290) {
+            clearTimeout(singleTapTimer);
+            singleTapTimer = null;
+            lastCoverTapAt = 0;
+            triggerDoubleTapLike();
+          } else {
+            lastCoverTapAt = now;
+            clearTimeout(singleTapTimer);
+            singleTapTimer = setTimeout(() => {
+              singleTapTimer = null;
+              lastCoverTapAt = 0;
+              toggleCoverFill();
+            }, 240);
+          }
         }
+        return;
+      }
+      if (e?.type === 'mouseup' && now - lastTouchEndAt > 600 && tapOnCoverArea) {
+        if (now - lastCoverTapAt < 290) {
+          clearTimeout(singleTapTimer);
+          singleTapTimer = null;
+          lastCoverTapAt = 0;
+        } else {
+          lastCoverTapAt = now;
+          clearTimeout(singleTapTimer);
+          singleTapTimer = setTimeout(() => {
+            singleTapTimer = null;
+            lastCoverTapAt = 0;
+            toggleCoverFill();
+          }, 235);
+        }
+        return;
       }
       return;
     }
@@ -1009,9 +1077,12 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
   artworkStageEl?.addEventListener('mousedown', (e) => startPlayerGesture(e, false));
   const onCoverDblClick = () => {
     if (Date.now() - lastTouchEndAt < 600) return;
+    clearTimeout(singleTapTimer);
+    singleTapTimer = null;
+    lastCoverTapAt = 0;
     triggerDoubleTapLike();
   };
-  artworkCard?.addEventListener('dblclick', onCoverDblClick);
+  artworkStageEl?.addEventListener('dblclick', onCoverDblClick);
   window.addEventListener('touchmove', movePlayerGesture, { passive: false });
   window.addEventListener('mousemove', movePlayerGesture);
   window.addEventListener('touchend', endPlayerGesture);
@@ -1066,6 +1137,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     if (titleMarqueeRaf !== null) cancelAnimationFrame(titleMarqueeRaf);
     titleResizeObserver?.disconnect();
     clearInterval(seekWatchdog);
+    clearTimeout(singleTapTimer);
     window.removeEventListener('resize', onPlayerResize);
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('mouseup', endSeeking);
@@ -1073,7 +1145,7 @@ export function renderPlayerView(container, { audioEngine, onBack, onOpenLyrics,
     window.removeEventListener('touchend', endSeeking);
     window.removeEventListener('touchcancel', endSeeking);
     window.removeEventListener('blur', endSeeking);
-    artworkCard?.removeEventListener('dblclick', onCoverDblClick);
+    artworkStageEl?.removeEventListener('dblclick', onCoverDblClick);
     window.removeEventListener('touchmove', movePlayerGesture);
     window.removeEventListener('mousemove', movePlayerGesture);
     window.removeEventListener('touchend', endPlayerGesture);

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { CURATED_ARTISTS } from '../data/curatedArtists';
+import { authService } from '../services/authService';
 
 export function SetupLoadingView({ selectedArtistIds = [], onComplete }) {
   const [percent, setPercent] = useState(0);
@@ -43,6 +44,9 @@ export function SetupLoadingView({ selectedArtistIds = [], onComplete }) {
   const strokeOffset = circumference * (1 - percent / 100);
 
   useEffect(() => {
+    // Dispatch onboarding welcome email right when setup begins
+    authService.sendWelcomeEmail(selectedArtists.map((a) => a.name));
+
     const duration = 7500; // 7.5 seconds complete experience
     const intervalTime = 60;
     const step = 100 / (duration / intervalTime);

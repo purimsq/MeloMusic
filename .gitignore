@@ -40,3 +40,4 @@ muse-release-base64.txt
 # Desktop Builds & Scratch
 desktop/release/
 desktop/scratch/
+scripts/firebase-users.json

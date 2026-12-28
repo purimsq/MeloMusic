@@ -4,7 +4,7 @@ import { Storage } from '../services/storage.js';
 import { authService } from '../services/authService.js';
 import { networkService } from '../services/networkService.js';
 import { updateService } from '../services/updateService.js';
-import { emitToast, escapeHtml, showSignOutModal } from '../utils/uiHelpers.js';
+import { emitToast, escapeHtml, renderAvatarContentHtml, showSignOutModal, showFeedbackModal, showProfilePhotoModal } from '../utils/uiHelpers.js';
 
 export function renderProfileView(container, { audioEngine, onBack, onOpenPlaylist, onOpenRecent, onOpenAuth, onOpenManageArtists, onLogout, onArtistsUpdated }) {
   if (typeof container._cleanupProfile === 'function') {
@@ -266,13 +266,20 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
           <!-- Open Cardless Ceramic Identity Hero -->
           <section class="ambient-hero-band ambient-profile">
             <div class="profile-hero-strip">
-              <div class="profile-avatar-ring-wrap">
+              <button
+                type="button"
+                class="profile-avatar-ring-wrap profile-avatar-edit-trigger"
+                id="btn-edit-profile-photo"
+                title="Change profile photo"
+              >
                 <div class="profile-hero-avatar lg">
-                  ${profile.photoURL ? `<img src="${escapeHtml(profile.photoURL)}" alt="${escapeHtml(profile.name || '')}" />` : `<span>${initials}</span>`}
+                  ${renderAvatarContentHtml(profile.photoURL, profile.name || 'MUSE Listener')}
                 </div>
-                <span class="profile-avatar-status-dot ${isOnline ? 'online' : 'offline'}" title="${isOnline ? 'Connected' : 'Offline'}"></span>
+                <span class="profile-avatar-camera-badge" aria-hidden="true">
+                  ${Icons.camera(12)}
+                </span>
                 ${updateInfo.hasUpdate ? `<span id="prof-hero-update-dot" class="profile-update-badge-dot hero-avatar-dot" title="Update available (v${escapeHtml(updateInfo.version)})"></span>` : ''}
-              </div>
+              </button>
 
               <div class="profile-hero-meta">
                 <h1 class="profile-hero-name">${escapeHtml(profile.name || 'MUSE Listener')}</h1>
@@ -390,6 +397,15 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
               ${updateInfo.hasUpdate ? `<span id="prof-update-tail" class="green-pulse-indicator" title="Update ready"></span>` : `<span id="prof-update-tail" class="page-row-chevron">${Icons.shareArrow(16)}</span>`}
             </button>
 
+            <button type="button" class="page-list-row" id="btn-prof-feedback">
+              <div class="page-row-icon feedback-tint">${Icons.messageSquare(18)}</div>
+              <div class="page-row-text">
+                <span class="page-row-title">Report Issue or Share Idea</span>
+                <span class="page-row-sub">Send bugs & feature requests directly to MUSE</span>
+              </div>
+              <span class="page-row-chevron">${Icons.shareArrow(16)}</span>
+            </button>
+
             ${isLoggedIn ? `
               <button type="button" class="page-list-row danger" id="btn-prof-logout">
                 <div class="page-row-icon">${Icons.logOut(18)}</div>
@@ -424,6 +440,22 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
   function bindEvents() {
     container.querySelector('#btn-profile-back')?.addEventListener('click', () => {
       if (onBack) onBack();
+    });
+
+    container.querySelector('#btn-edit-profile-photo')?.addEventListener('click', () => {
+      const curProfile = Storage.getUserProfile() || {};
+      const loggedIn = !!(curProfile.isLoggedIn || authService.currentUser);
+      const isCloud = loggedIn && !curProfile.isGuest;
+      if (!isCloud) {
+        emitToast('Sign in to a MUSE account to add a profile picture', false);
+        if (onOpenAuth) onOpenAuth();
+        return;
+      }
+      showProfilePhotoModal({
+        profile: curProfile,
+        onUpload: (dataUrl) => authService.updateProfilePhoto(dataUrl),
+        onRemove: () => authService.removeProfilePhoto()
+      });
     });
 
     container.querySelector('#btn-toggle-profile-eq')?.addEventListener('click', () => {
@@ -586,6 +618,15 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
       });
     });
 
+    // Report Issue or Share Idea -> sends email to dylengitaka@gmail.com via Vercel /api/send-feedback
+    container.querySelector('#btn-prof-feedback')?.addEventListener('click', () => {
+      const profile = Storage.getUserProfile() || {};
+      showFeedbackModal({
+        profile,
+        appVersion: updateInfo.currentVersion || '1.0.11'
+      });
+    });
+
     // 2-Step Sign Out Confirmation (Matches Desktop: preview -> backup & spinner -> success tick -> return to sign in)
     container.querySelector('#btn-prof-logout')?.addEventListener('click', () => {
       const profile = Storage.getUserProfile();
@@ -628,6 +669,13 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
     }
     updateCheckRowDOM();
   });
+  const unsubscribeAuth = authService.subscribe((_user, nextProfile) => {
+    if (isProfileLoading || !container.querySelector('#view-profile')) return;
+    const avatarEl = container.querySelector('.profile-hero-avatar');
+    if (avatarEl && nextProfile) {
+      avatarEl.innerHTML = renderAvatarContentHtml(nextProfile.photoURL, nextProfile.name || 'MUSE Listener');
+    }
+  });
   window.addEventListener('melo-liked-changed', onDataChanged);
   window.addEventListener('melo-artists-changed', onDataChanged);
   window.addEventListener('melo-playlists-changed', onDataChanged);
@@ -636,6 +684,7 @@ export function renderProfileView(container, { audioEngine, onBack, onOpenPlayli
     clearTimeout(loadingTimer);
     clearTimeout(syncResetTimer);
     unsubscribeUpdate?.();
+    unsubscribeAuth?.();
     window.removeEventListener('melo-liked-changed', onDataChanged);
     window.removeEventListener('melo-artists-changed', onDataChanged);
     window.removeEventListener('melo-playlists-changed', onDataChanged);

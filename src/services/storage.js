@@ -4,9 +4,13 @@ import { auth, db } from '../config/firebase.js';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { DEFAULT_FALLBACK_COVER } from '../data/samples.js';
 import { musicSearchService } from './musicSearchService.js';
+import { mergeRecentTrackLists } from '../../shared/trackUtils.js';
 
 const DEVICE_ID_KEY = 'muse_device_id';
 const PENDING_CLOUD_SYNC_KEY = 'muse_pending_cloud_sync';
+const FEEDBACK_QUOTA_PREFIX = 'muse_feedback_quota_';
+const FEEDBACK_DAILY_LIMIT = 3;
+const FEEDBACK_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export function getOrCreateDeviceId() {
   try {
@@ -139,11 +143,12 @@ export const Storage = {
       fixedKeys.forEach((k) => {
         try { localStorage.removeItem(k); } catch (e) {}
       });
-      // Remove any per-user/session dynamic keys while preserving non-personal device id
+      // Remove any per-user/session dynamic keys while preserving device id & rolling feedback rate-limit buckets
       try {
         Object.keys(localStorage).forEach((k) => {
           if (
             k !== DEVICE_ID_KEY &&
+            !k.startsWith(FEEDBACK_QUOTA_PREFIX) &&
             (k.startsWith('muse_welcome_sent_') || k.startsWith('melo_') || k.startsWith('muse_'))
           ) {
             localStorage.removeItem(k);
@@ -153,6 +158,8 @@ export const Storage = {
       window.dispatchEvent(new CustomEvent('melo-liked-changed'));
       window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
       window.dispatchEvent(new CustomEvent('melo-recent-changed'));
+      window.dispatchEvent(new CustomEvent('melo-session-cleared'));
+      window.dispatchEvent(new CustomEvent('melo-taste-changed'));
     } catch (e) {
       console.error('Failed to clear session', e);
     }
@@ -225,13 +232,15 @@ export const Storage = {
     }
   },
 
-  setFavoriteArtists(artistIds) {
+  setFavoriteArtists(artistIds, addedArtists = []) {
     try {
       if (Array.isArray(artistIds)) {
         this.cacheArtistsMetadata(artistIds);
       }
       localStorage.setItem(KEYS.FAVORITE_ARTISTS, JSON.stringify(artistIds));
-      window.dispatchEvent(new CustomEvent('melo-artists-changed', { detail: { artistIds } }));
+      window.dispatchEvent(new CustomEvent('melo-artists-changed', {
+        detail: { artistIds, addedArtists: Array.isArray(addedArtists) ? addedArtists : [] }
+      }));
       this.syncUserDataToCloud();
     } catch (e) {
       console.error('Failed to save favorite artists', e);
@@ -577,14 +586,15 @@ export const Storage = {
     }
   },
 
-  createPlaylist(title, description = '') {
+  createPlaylist(title, description = '', extra = {}) {
     const playlists = this.getPlaylists();
     const newPlaylist = {
       id: `playlist-${Date.now()}`,
       title: title.trim() || 'My Playlist',
       description: description.trim() || 'Custom curated playlist on MUSE',
       createdAt: Date.now(),
-      tracks: []
+      tracks: [],
+      ...(extra && typeof extra === 'object' ? extra : {})
     };
     playlists.unshift(newPlaylist);
     localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
@@ -695,6 +705,64 @@ export const Storage = {
     window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
     this.scheduleCloudSync();
     return true;
+  },
+
+  isRemotePlaylistSaved(browseId) {
+    if (!browseId) return false;
+    return this.getPlaylists().some((pl) => pl && pl.sourceBrowseId === browseId);
+  },
+
+  saveRemotePlaylistToLibrary(remotePlaylist, resolvedTracks = []) {
+    const browseId = remotePlaylist?.browseId;
+    if (!browseId) return null;
+    const playlists = this.getPlaylists();
+    const existing = playlists.find((pl) => pl && pl.sourceBrowseId === browseId);
+    const tracksToSave = (Array.isArray(resolvedTracks) && resolvedTracks.length > 0
+      ? resolvedTracks
+      : (remotePlaylist.tracks || [])).map((t) => ({ ...t }));
+
+    if (existing) {
+      existing.title = remotePlaylist.title || existing.title;
+      existing.description = remotePlaylist.description || existing.description;
+      existing.curator = remotePlaylist.curator || existing.curator || 'YouTube Music';
+      existing.cover = remotePlaylist.cover || tracksToSave[0]?.cover || existing.cover;
+      if (tracksToSave.length > 0) existing.tracks = tracksToSave;
+      localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
+      window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+      this.scheduleCloudSync();
+      return existing;
+    }
+
+    const saved = {
+      id: `playlist-${Date.now()}`,
+      sourceBrowseId: browseId,
+      title: (remotePlaylist.title || 'Saved Playlist').trim(),
+      curator: remotePlaylist.curator || 'YouTube Music',
+      description: remotePlaylist.description || (remotePlaylist.curator ? `Playlist by ${remotePlaylist.curator} • Saved to Library` : 'Saved playlist on MUSE'),
+      cover: remotePlaylist.cover || tracksToSave[0]?.cover || '',
+      createdAt: Date.now(),
+      tracks: tracksToSave
+    };
+    playlists.unshift(saved);
+    localStorage.setItem(KEYS.PLAYLISTS, JSON.stringify(playlists));
+    window.dispatchEvent(new CustomEvent('melo-playlists-changed'));
+    this.scheduleCloudSync();
+    tracksToSave.slice(0, 8).forEach((t) => {
+      try {
+        if (t && !(t.source === 'device' || t.isDeviceTrack)) {
+          this.downloadAudioForOffline(t);
+        }
+      } catch (e) {}
+    });
+    return saved;
+  },
+
+  removeSavedRemotePlaylist(browseId) {
+    if (!browseId) return false;
+    const playlists = this.getPlaylists();
+    const match = playlists.find((pl) => pl && pl.sourceBrowseId === browseId);
+    if (!match) return false;
+    return this.deletePlaylist(match.id);
   },
 
   // --- DEVICE MUSIC (Scan & Play Local Audio Files) ---
@@ -808,7 +876,7 @@ export const Storage = {
     }
   },
 
-  // --- RECENT HISTORY (34-track FIFO) ---
+  // --- RECENT HISTORY (50-track FIFO) ---
   getRecentHistory() {
     try {
       const data = localStorage.getItem(KEYS.RECENT_HISTORY);
@@ -826,7 +894,7 @@ export const Storage = {
       ...track,
       playedAt: Date.now()
     });
-    if (list.length > 34) list = list.slice(0, 34);
+    if (list.length > 50) list = list.slice(0, 50);
     localStorage.setItem(KEYS.RECENT_HISTORY, JSON.stringify(list));
     window.dispatchEvent(new CustomEvent('melo-recent-changed'));
     this.scheduleCloudSync();
@@ -883,6 +951,10 @@ export const Storage = {
     return Boolean(uid) && this._hydratedCloudUid === uid;
   },
 
+  getDeviceId() {
+    return getOrCreateDeviceId();
+  },
+
   setFavoriteArtistsFromCloud(artistIds) {
     if (!Array.isArray(artistIds)) return;
     this._isApplyingCloudUpdate = true;
@@ -935,8 +1007,13 @@ export const Storage = {
     if (!Array.isArray(recent)) return;
     this._isApplyingCloudUpdate = true;
     try {
-      const normalized = recent.slice(0, 34).map(normalizeTrackSchema).filter(Boolean);
-      localStorage.setItem(KEYS.RECENT_HISTORY, JSON.stringify(normalized));
+      const merged = mergeRecentTrackLists(
+        this.getRecentHistory(),
+        recent,
+        normalizeTrackSchema,
+        50
+      );
+      localStorage.setItem(KEYS.RECENT_HISTORY, JSON.stringify(merged));
       window.dispatchEvent(new CustomEvent('melo-recent-changed'));
     } finally {
       this._isApplyingCloudUpdate = false;
@@ -1014,11 +1091,29 @@ export const Storage = {
         tracks: Array.isArray(pl?.tracks) ? pl.tracks.map(t => serializeTrack(t)) : []
       }));
 
+      let tasteProfilePayload = null;
+      try {
+        const rawTaste = localStorage.getItem('muse_taste_profile_v1');
+        if (rawTaste) {
+          const parsedTaste = JSON.parse(rawTaste);
+          if (parsedTaste && typeof parsedTaste === 'object') {
+            tasteProfilePayload = sanitizeForFirestore({
+              v: parsedTaste.v || 1,
+              seededAt: Number(parsedTaste.seededAt) || nowTs,
+              tracks: parsedTaste.tracks || {},
+              artists: parsedTaste.artists || {},
+              recent: Array.isArray(parsedTaste.recent) ? parsedTaste.recent.slice(0, 120) : []
+            });
+          }
+        }
+      } catch {}
+
       await setDoc(userRef, sanitizeForFirestore({
         likedSongs: this.getLikedSongs().map(t => serializeTrack(t, { likedAt: t.likedAt || nowTs })),
         playlists: serializedPlaylists,
         favoriteArtists: this.getFavoriteArtists(),
-        recentActivity: this.getRecentHistory().slice(0, 34).map(t => serializeTrack(t, { playedAt: t.playedAt || nowTs })),
+        recentActivity: this.getRecentHistory().slice(0, 50).map(t => serializeTrack(t, { playedAt: t.playedAt || nowTs })),
+        ...(tasteProfilePayload ? { tasteProfile: tasteProfilePayload } : {}),
         lastUpdatedByDeviceId: deviceId,
         updatedAt: nowTs
       }), { merge: true });
@@ -1048,7 +1143,7 @@ export const Storage = {
       artists: (Array.isArray(favoriteArtists) ? favoriteArtists : []).map(normArtist).filter(Boolean).sort(),
       liked: (Array.isArray(likedSongs) ? likedSongs : []).map(normTrack).filter(Boolean).sort(),
       playlists: (Array.isArray(playlists) ? playlists : []).map(normPl).filter(Boolean).sort(),
-      recent: (Array.isArray(recentActivity) ? recentActivity : []).slice(0, 34).map(normTrack).filter(Boolean)
+      recent: (Array.isArray(recentActivity) ? recentActivity : []).slice(0, 50).map(normTrack).filter(Boolean)
     });
   },
 
@@ -1071,7 +1166,7 @@ export const Storage = {
       favoriteArtists: this.getFavoriteArtists(),
       likedSongs: this.getLikedSongs(),
       playlists: this.getPlaylists(),
-      recentActivity: this.getRecentHistory().slice(0, 34)
+      recentActivity: this.getRecentHistory().slice(0, 50)
     };
     const localSig = this._buildSyncSignature(localState);
     const localUpdatedAt = Number(localStorage.getItem('muse_last_local_mutation_at') || 0);
@@ -1126,6 +1221,9 @@ export const Storage = {
         if (Array.isArray(cloudData.recentActivity)) {
           this.setRecentHistoryFromCloud(cloudData.recentActivity);
         }
+        if (cloudData.tasteProfile && typeof cloudData.tasteProfile === 'object') {
+          window.dispatchEvent(new CustomEvent('melo-cloud-taste', { detail: cloudData.tasteProfile }));
+        }
         this.setCloudHydratedUid(uid);
         try { localStorage.removeItem(PENDING_CLOUD_SYNC_KEY); } catch (e) {}
         await new Promise((r) => setTimeout(r, 380));
@@ -1135,6 +1233,89 @@ export const Storage = {
       console.warn('Check & sync failed:', err);
       return { status: 'error', error: err?.message || 'Sync failed' };
     }
+  },
+
+  // --- FEEDBACK DAILY RATE LIMITING (3 per 24h per account / device) ---
+  _getFeedbackQuotaStorageKey(uidOverride = null) {
+    const profile = this.getUserProfile();
+    const uid = uidOverride || auth?.currentUser?.uid || profile?.uid;
+    if (uid && !String(uid).startsWith('guest_') && uid !== 'anonymous') {
+      return `${FEEDBACK_QUOTA_PREFIX}uid_${uid}`;
+    }
+    return `${FEEDBACK_QUOTA_PREFIX}device`;
+  },
+
+  _pruneFeedbackTimestamps(list, now = Date.now()) {
+    const cutoff = now - FEEDBACK_WINDOW_MS;
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((ts) => Number(ts))
+      .filter((ts) => Number.isFinite(ts) && ts > cutoff && ts <= now + 60000)
+      .sort((a, b) => a - b)
+      .slice(-10);
+  },
+
+  getFeedbackQuotaState(uidOverride = null) {
+    const now = Date.now();
+    const key = this._getFeedbackQuotaStorageKey(uidOverride);
+    let timestamps = [];
+    try {
+      const raw = localStorage.getItem(key);
+      timestamps = this._pruneFeedbackTimestamps(raw ? JSON.parse(raw) : [], now);
+      localStorage.setItem(key, JSON.stringify(timestamps));
+    } catch {
+      timestamps = [];
+    }
+    const used = timestamps.length;
+    const remaining = Math.max(0, FEEDBACK_DAILY_LIMIT - used);
+    const oldest = timestamps[0] || now;
+    const resetMs = remaining === 0 ? Math.max(60000, (oldest + FEEDBACK_WINDOW_MS) - now) : 0;
+    return {
+      limit: FEEDBACK_DAILY_LIMIT,
+      used,
+      remaining,
+      allowed: remaining > 0,
+      resetMs,
+      timestamps
+    };
+  },
+
+  setFeedbackSentAtFromCloud(cloudTimestamps, uidOverride = null) {
+    if (!Array.isArray(cloudTimestamps)) return;
+    const now = Date.now();
+    const key = this._getFeedbackQuotaStorageKey(uidOverride);
+    let localTimestamps = [];
+    try {
+      const raw = localStorage.getItem(key);
+      localTimestamps = raw ? JSON.parse(raw) : [];
+    } catch {}
+    // Merge cloud + local timestamps so neither reset nor offline submission bypasses the 3/day cap
+    const merged = Array.from(new Set([
+      ...this._pruneFeedbackTimestamps(localTimestamps, now),
+      ...this._pruneFeedbackTimestamps(cloudTimestamps, now)
+    ])).sort((a, b) => a - b);
+    try {
+      localStorage.setItem(key, JSON.stringify(merged));
+    } catch {}
+  },
+
+  async recordFeedbackSent(uidOverride = null) {
+    const now = Date.now();
+    const key = this._getFeedbackQuotaStorageKey(uidOverride);
+    const state = this.getFeedbackQuotaState(uidOverride);
+    const next = this._pruneFeedbackTimestamps([...state.timestamps, now], now);
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {}
+
+    const profile = this.getUserProfile();
+    const uid = uidOverride || auth?.currentUser?.uid || profile?.uid;
+    if (uid && !String(uid).startsWith('guest_') && auth?.currentUser && db && navigator.onLine) {
+      try {
+        await setDoc(doc(db, 'users', uid), { feedbackSentAt: next }, { merge: true });
+      } catch {}
+    }
+    return this.getFeedbackQuotaState(uidOverride);
   }
 };
 

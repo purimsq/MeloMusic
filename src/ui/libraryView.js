@@ -1,6 +1,7 @@
 // View 6: Library (Clean Spotify + YouTube Music Mobile List & Grid, Desktop Parity)
 import { Icons } from './icons.js';
 import { Storage } from '../services/storage.js';
+import { tasteEngine } from '../services/tasteEngine.js';
 import { DEFAULT_FALLBACK_COVER } from '../data/samples.js';
 import { getTrackArtworkUrl } from '../services/artworkService.js';
 import { renderPlaylistCoverHtml, showConfirmModal, showTrackActionMenu, emitToast, bindSwipePlayNext } from '../utils/uiHelpers.js';
@@ -234,12 +235,17 @@ export function renderLibraryView(container, { audioEngine, onSelectTrack, onOpe
     }
 
     const showLikedCard = !q || 'liked music'.includes(q) || 'liked songs'.includes(q);
+    const forYouFolder = tasteEngine.getForYouPlaylist();
+    const forYouTracks = forYouFolder.tracks || [];
+    const showForYouCard =
+      Boolean(forYouFolder.isReady && forYouTracks.length >= 20) &&
+      (!q || 'for you'.includes(q) || 'auto mix'.includes(q) || 'smart mix'.includes(q));
     const filteredPlaylists = playlists.filter(pl =>
       (pl.title || '').toLowerCase().includes(q) ||
       (pl.description && pl.description.toLowerCase().includes(q))
     );
 
-    if (!showLikedCard && filteredPlaylists.length === 0) {
+    if (!showLikedCard && !showForYouCard && filteredPlaylists.length === 0) {
       return `
         <div class="flat-empty-state">
           <div class="flat-empty-icon">${Icons.music(26)}</div>
@@ -260,6 +266,16 @@ export function renderLibraryView(container, { audioEngine, onSelectTrack, onOpe
               </div>
               <h4 class="lib-card-name">Liked Music</h4>
               <span class="lib-card-meta">Playlist • ${liked.length} ${liked.length === 1 ? 'song' : 'songs'}</span>
+            </div>
+          ` : ''}
+
+          ${showForYouCard ? `
+            <div class="lib-media-card" id="lib-on-repeat-card">
+              <div class="lib-card-art-frame">
+                ${renderPlaylistCoverHtml(forYouFolder)}
+              </div>
+              <h4 class="lib-card-name">For You</h4>
+              <span class="lib-card-meta">Auto mix • ${forYouTracks.length} ${forYouTracks.length === 1 ? 'song' : 'songs'}</span>
             </div>
           ` : ''}
 
@@ -289,6 +305,21 @@ export function renderLibraryView(container, { audioEngine, onSelectTrack, onOpe
               <span class="lib-row-sub">
                 <span class="lib-pin-dot"></span>
                 Auto playlist • ${liked.length} ${liked.length === 1 ? 'song' : 'songs'}
+              </span>
+            </div>
+          </div>
+        ` : ''}
+
+        ${showForYouCard ? `
+          <div class="lib-list-row is-pinned" id="lib-on-repeat-card">
+            <div class="lib-row-art-box">
+              ${renderPlaylistCoverHtml(forYouFolder)}
+            </div>
+            <div class="lib-row-info">
+              <span class="lib-row-title">For You</span>
+              <span class="lib-row-sub">
+                <span class="lib-pin-dot is-repeat"></span>
+                Auto mix • ${forYouTracks.length} ${forYouTracks.length === 1 ? 'song' : 'songs'}
               </span>
             </div>
           </div>
@@ -422,6 +453,10 @@ export function renderLibraryView(container, { audioEngine, onSelectTrack, onOpe
       if (e.target.closest('#btn-grid-play-liked')) return;
       const liked = Storage.getLikedSongs();
       if (onOpenPlaylist) onOpenPlaylist(getLikedFolderObject(liked));
+    });
+
+    container.querySelector('#lib-on-repeat-card')?.addEventListener('click', () => {
+      if (onOpenPlaylist) onOpenPlaylist(tasteEngine.getForYouPlaylist());
     });
 
     container.querySelector('#btn-open-liked-banner')?.addEventListener('click', (e) => {
@@ -566,11 +601,15 @@ export function renderLibraryView(container, { audioEngine, onSelectTrack, onOpe
 
   window.addEventListener('melo-liked-changed', onDataChanged);
   window.addEventListener('melo-playlists-changed', onDataChanged);
+  window.addEventListener('melo-taste-changed', onDataChanged);
+  window.addEventListener('melo-recent-changed', onDataChanged);
 
   container._cleanupLibrary = () => {
     clearTimeout(switchTimer);
     window.removeEventListener('melo-liked-changed', onDataChanged);
     window.removeEventListener('melo-playlists-changed', onDataChanged);
+    window.removeEventListener('melo-taste-changed', onDataChanged);
+    window.removeEventListener('melo-recent-changed', onDataChanged);
     if (typeof unsubTrack === 'function') unsubTrack();
     if (typeof unsubPlay === 'function') unsubPlay();
   };

@@ -2,6 +2,8 @@ import { defineConfig, loadEnv } from 'vite';
 import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import avatarHandler from './api/avatar.js';
+import pushHandler from './api/push.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,6 +12,11 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const emailUser = env.EMAIL_USER || process.env.EMAIL_USER || '';
   const emailPass = env.EMAIL_PASS || process.env.EMAIL_PASS || '';
+  for (const key of ['B2_KEY_ID', 'B2_APPLICATION_KEY', 'B2_BUCKET_ID', 'B2_BUCKET_NAME', 'VITE_FIREBASE_API_KEY']) {
+    if (env[key] && !process.env[key]) {
+      process.env[key] = env[key];
+    }
+  }
 
   return {
   base: './',
@@ -516,6 +523,16 @@ export default defineConfig(({ mode }) => {
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ error: err.message, tracks: [] }));
           }
+        });
+
+        // Backblaze B2 Private Profile Picture Upload / Read / Delete Proxy
+        server.middlewares.use('/api/avatar', async (req, res) => {
+          return avatarHandler(req, res);
+        });
+
+        // Firebase Cloud Messaging Push Notification Dispatcher
+        server.middlewares.use('/api/push', async (req, res) => {
+          return pushHandler(req, res);
         });
       }
     }

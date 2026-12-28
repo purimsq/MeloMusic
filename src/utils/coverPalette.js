@@ -96,57 +96,67 @@ export function extractCoverWavePalette(imgUrl, seedStr = '') {
         const darkRatio = darkPx / totalPx;
         const lightRatio = lightPx / totalPx;
 
-        // 1. Monochrome / Deep Black Album Covers -> Obsidian Charcoal Vibe (preserves any subtle warm/cool tint)
-        if (avgLum < 56 || (darkRatio > 0.62 && avgSat < 0.26)) {
-          const rBase = Math.min(95, Math.max(22, Math.round((data[0] || 30) * 0.45 + 22)));
-          const gBase = Math.min(98, Math.max(24, Math.round((data[1] || 32) * 0.45 + 24)));
-          const bBase = Math.min(110, Math.max(28, Math.round((data[2] || 38) * 0.45 + 28)));
+        // 1. True Monochrome / Deep Black Album Covers (never hijack deep saturated blues/reds/purples!)
+        const chromaticBuckets = Array.from(buckets.values()).filter((b) => (b.satSum / b.count) >= 0.28);
+        const isTrulyMonochrome = chromaticBuckets.length === 0 && (avgLum < 44 || (darkRatio > 0.72 && avgSat < 0.2));
+        if (isTrulyMonochrome) {
           const sortedDark = Array.from(buckets.values()).sort((a, b) => b.count - a.count);
           const top = sortedDark[0];
-          const avgR = top ? Math.round(top.rSum / top.count) : rBase;
-          const avgG = top ? Math.round(top.gSum / top.count) : gBase;
-          const avgB = top ? Math.round(top.bSum / top.count) : bBase;
+          const avgR = top ? Math.round(top.rSum / top.count) : 34;
+          const avgG = top ? Math.round(top.gSum / top.count) : 36;
+          const avgB = top ? Math.round(top.bSum / top.count) : 44;
 
-          // Keep chromatic tint if black cover has slight red/blue accent
-          const secondChromatic = sortedDark.find(b => (b.satSum / b.count) > 0.25 && (b.lumSum / b.count) > 40);
-          const c1 = `rgb(${Math.max(18, Math.min(68, avgR + 12))}, ${Math.max(20, Math.min(70, avgG + 12))}, ${Math.max(24, Math.min(82, avgB + 16))})`;
-          const c2 = secondChromatic
-            ? `rgb(${Math.round(secondChromatic.rSum / secondChromatic.count)}, ${Math.round(secondChromatic.gSum / secondChromatic.count)}, ${Math.round(secondChromatic.bSum / secondChromatic.count)})`
-            : `rgb(${Math.min(118, avgR + 58)}, ${Math.min(122, avgG + 60)}, ${Math.min(136, avgB + 68)})`;
+          const c1 = `rgb(${Math.max(24, Math.min(72, avgR + 12))}, ${Math.max(26, Math.min(74, avgG + 12))}, ${Math.max(30, Math.min(84, avgB + 16))})`;
+          const c2 = `rgb(${Math.min(118, avgR + 54)}, ${Math.min(122, avgG + 56)}, ${Math.min(136, avgB + 64)})`;
 
           return resolve({ c1, c2, dark: true });
         }
 
-        // 2. Clean White / Minimalist Light Covers -> Cool Silver & Slate Frost
-        if (lightRatio > 0.68 && avgSat < 0.16) {
+        // 2. Pure White / Colorless Minimalist Covers -> Cool Silver & Slate Frost
+        if (lightRatio > 0.78 && avgSat < 0.1 && chromaticBuckets.length === 0) {
           return resolve({ c1: '#8D99AE', c2: '#CBD5E1', dark: false });
         }
 
-        // 3. Chromatic Covers -> Dominant Cluster + Contrasting Accent Cluster
+        // 3. Chromatic Covers -> Dominant Vivid Cluster + Contrasting Accent Cluster
         const sorted = Array.from(buckets.values())
-          .map(b => ({
-            r: Math.round(b.rSum / b.count),
-            g: Math.round(b.gSum / b.count),
-            b: Math.round(b.bSum / b.count),
-            lum: b.lumSum / b.count,
-            sat: b.satSum / b.count,
-            score: b.score
-          }))
-          .filter(b => b.lum > 24 && b.lum < 240)
+          .map(b => {
+            const c = b.count || 1;
+            return {
+              r: Math.round(b.rSum / c),
+              g: Math.round(b.gSum / c),
+              b: Math.round(b.bSum / c),
+              lum: b.lumSum / c,
+              sat: b.satSum / c,
+              score: b.score * (1 + (b.satSum / c) * 1.4)
+            };
+          })
+          .filter(b => b.lum > 14 && b.lum < 245 && (b.sat > 0.14 || avgSat < 0.16))
           .sort((a, b) => b.score - a.score);
 
         if (sorted.length === 0) return resolve(fallback);
+
+        const liftChromaticForCeramic = (col) => {
+          // Lift very dark vibrant colors slightly so they glow richly on ceramic instead of turning muddy grey
+          let { r, g, b, lum } = col;
+          if (lum < 78) {
+            const boost = Math.min(2.1, 86 / Math.max(22, lum));
+            r = Math.min(245, Math.round(r * boost));
+            g = Math.min(245, Math.round(g * boost));
+            b = Math.min(245, Math.round(b * boost));
+          }
+          return `rgb(${r}, ${g}, ${b})`;
+        };
 
         const primary = sorted[0];
         let secondary = sorted.find((c, i) => {
           if (i === 0) return false;
           const dist = Math.abs(c.r - primary.r) + Math.abs(c.g - primary.g) + Math.abs(c.b - primary.b);
-          return dist > 85 && c.sat > 0.14;
+          return dist > 72 && c.sat > 0.18;
         }) || sorted[Math.min(1, sorted.length - 1)];
 
         resolve({
-          c1: `rgb(${primary.r}, ${primary.g}, ${primary.b})`,
-          c2: `rgb(${secondary.r}, ${secondary.g}, ${secondary.b})`,
+          c1: liftChromaticForCeramic(primary),
+          c2: liftChromaticForCeramic(secondary),
           dark: avgLum < 88
         });
       } catch (e) {
@@ -154,7 +164,13 @@ export function extractCoverWavePalette(imgUrl, seedStr = '') {
       }
     };
 
+    let triedRawFallback = false;
     img.onerror = () => {
+      if (!triedRawFallback && img.src !== imgUrl && imgUrl.startsWith('http')) {
+        triedRawFallback = true;
+        img.src = imgUrl;
+        return;
+      }
       clearTimeout(timer);
       resolve(fallback);
     };

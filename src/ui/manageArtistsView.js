@@ -530,7 +530,7 @@ export function renderManageArtistsView(container, { audioEngine, onCancel, onCo
     try {
       const saveWork = (async () => {
         Storage.cacheArtistsMetadata(orderedObjects);
-        Storage.setFavoriteArtists(orderedIds);
+        Storage.setFavoriteArtists(orderedIds, diff.addedArtists);
         if (navigator.onLine) {
           await homeFeedService.getHomeFeed(orderedIds, true, priorityNames).catch(() => null);
         }

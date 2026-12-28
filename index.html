@@ -14,6 +14,21 @@
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Syne:wght@700;800&display=swap" media="print" onload="this.media='all'" />
+    <script>
+      (function () {
+        try {
+          if (window.AndroidMusicBridge && typeof window.AndroidMusicBridge.getSafeAreaInsetsJson === 'function') {
+            var parsed = JSON.parse(window.AndroidMusicBridge.getSafeAreaInsetsJson() || '{}');
+            var top = Math.max(0, Number(parsed.top) || 0);
+            var bottom = Math.max(0, Number(parsed.bottom) || 0);
+            var ime = Math.max(0, Number(parsed.imeBottom) || 0);
+            if (top > 0) document.documentElement.style.setProperty('--android-safe-top', top + 'px');
+            if (bottom > 0) document.documentElement.style.setProperty('--android-safe-bottom', bottom + 'px');
+            window.__musePendingImeRaw = ime;
+          }
+        } catch (e) {}
+      })();
+    </script>
     <style>
       html, body {
         margin: 0;

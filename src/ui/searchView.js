@@ -1,30 +1,56 @@
 // View 5: Live Music Search (YouTube Music Desktop/Mobile Parity + Ceramic Ambient Theme)
 import { Icons } from './icons.js';
 import { homeFeedService } from '../services/homeFeedService.js';
-import { musicSearchService } from '../services/musicSearchService.js';
+import { musicSearchService, isCompilationOrMegaMixTrack } from '../services/musicSearchService.js';
 import { SAMPLE_TRACKS, DEFAULT_FALLBACK_COVER } from '../data/samples.js';
 import { ARTISTS } from '../data/artists.js';
 import { Storage } from '../services/storage.js';
 import { networkService } from '../services/networkService.js';
+import { tasteEngine } from '../services/tasteEngine.js';
 import { getTrackArtworkUrl } from '../services/artworkService.js';
 import { showTrackActionMenu, bindSwipePlayNext } from '../utils/uiHelpers.js';
 
-export function renderSearchView(container, { audioEngine, onSelectTrack, onOpenArtist }) {
+const SEARCH_MOOD_BROWSE = ['All', 'Energize', 'Relax', 'Workout', 'Focus', 'Party'];
+
+function editDistance(a = '', b = '') {
+  const s1 = a.toLowerCase();
+  const s2 = b.toLowerCase();
+  if (!s1 || !s2) return Math.max(s1.length, s2.length);
+  if (Math.abs(s1.length - s2.length) > 3) return 99;
+  const dp = Array.from({ length: s1.length + 1 }, () => new Array(s2.length + 1).fill(0));
+  for (let i = 0; i <= s1.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= s2.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= s1.length; i++) {
+    for (let j = 1; j <= s2.length; j++) {
+      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[s1.length][s2.length];
+}
+
+export function renderSearchView(container, { audioEngine, onSelectTrack, onOpenArtist, onOpenPlaylist }) {
   if (typeof container._cleanupSearch === 'function') {
     container._cleanupSearch();
   }
 
   let searchTimeout = null;
+  let searchWatchdog = null;
   let entryTimer = null;
   let searchSeq = 0;
-  let activeFilter = 'all'; // 'all' | 'songs' | 'videos' | 'artists'
+  let activeFilter = 'all'; // 'all' | 'songs' | 'playlists' | 'videos' | 'artists'
   let searchQuery = '';
   let searchResults = [];
+  let playlistResults = [];
   let searchSuggestions = { queries: [], items: [] };
   let artistResults = [...ARTISTS];
+  let activeBrowseMood = 'All';
+  let moodBrowseTracks = [];
+  let isMoodLoading = false;
   let isSearching = false;
   let isEntryLoading = true;
   let isOnline = networkService.isOnline;
+  let lastAnimatedResultSig = '';
 
   function escapeHtml(str) {
     return String(str || '')
@@ -68,7 +94,7 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
     const favIds = Storage.getFavoriteArtists();
     const userArtists = homeFeedService.resolveArtistObjects(favIds);
 
-    return (
+    const exactOrPrefix =
       ARTISTS.find(
         a =>
           a.name.toLowerCase() === trimmedLower ||
@@ -83,9 +109,28 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
       ) ||
       searchResults.find(
         r => r.type === 'Artist' || (r.artist && r.artist.toLowerCase() === trimmedLower)
-      ) ||
-      null
-    );
+      );
+
+    if (exactOrPrefix) return exactOrPrefix;
+
+    // Typo-tolerant artist fallback (e.g. "ed sheren", "weknd", "bilie")
+    if (trimmedLower.length >= 4) {
+      const pool = [...userArtists, ...ARTISTS];
+      let best = null;
+      let bestDist = 3;
+      pool.forEach((a) => {
+        if (!a?.name) return;
+        const nameLower = a.name.toLowerCase();
+        const maxDist = nameLower.length >= 8 ? 2 : 1;
+        const d = editDistance(trimmedLower, nameLower);
+        if (d <= maxDist && d < bestDist) {
+          bestDist = d;
+          best = a;
+        }
+      });
+      if (best) return best;
+    }
+    return null;
   }
 
   function buildShellHtml() {
@@ -108,7 +153,7 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
               type="text"
               id="global-search-input"
               value="${escapeHtml(searchQuery)}"
-              placeholder="${isOnline ? 'Songs, albums, artists, music videos...' : 'Search downloaded & device music...'}"
+              placeholder="${isOnline ? 'Songs, playlists, artists, music videos...' : 'Search downloaded & device music...'}"
               autocomplete="off"
             />
             <button type="button" id="btn-clear-search" class="btn-clear-search-mobile" style="display: ${searchQuery ? 'inline-flex' : 'none'};" title="Clear search">
@@ -117,7 +162,7 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
           </div>
 
           <div class="search-category-pills">
-            ${['all', 'songs', 'videos', 'artists'].map(flt => `
+            ${['all', 'songs', 'playlists', 'videos', 'artists'].map(flt => `
               <button type="button" class="mood-filter-chip search-cat-btn ${activeFilter === flt ? 'active' : ''}" data-filter="${flt}">
                 ${flt === 'all' ? 'All' : flt.charAt(0).toUpperCase() + flt.slice(1)}
               </button>
@@ -145,7 +190,22 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
       if (!searchQuery.trim() && container.querySelector('#view-search')) {
         refreshResults();
       }
-    }, 720);
+    }, 520);
+  }
+
+  function getPersonalizedDiscoverPool() {
+    if (!isOnline) return getOfflineLibraryTracks();
+    if (activeBrowseMood && activeBrowseMood !== 'All' && moodBrowseTracks.length > 0) {
+      return moodBrowseTracks.filter((t) => !isCompilationOrMegaMixTrack(t));
+    }
+    const cached = homeFeedService.cachedFeed;
+    const rawPool = [
+      ...(cached?.quickPicks || []),
+      ...(cached?.topHits || []),
+      ...SAMPLE_TRACKS
+    ].filter((t) => !isCompilationOrMegaMixTrack(t));
+    const ranked = tasteEngine.rankAndDiversifyCandidates(rawPool, {});
+    return ranked.length > 0 ? ranked : SAMPLE_TRACKS;
   }
 
   function renderEmptyStateHtml() {
@@ -158,7 +218,15 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
     }
 
     const history = Storage.getSearchHistory();
-    const discoverPool = isOnline ? SAMPLE_TRACKS : getOfflineLibraryTracks();
+    const discoverPool = getPersonalizedDiscoverPool();
+    const priorityArtists = tasteEngine.getDynamicPriorityArtists(2);
+    const discoverEyebrow = !isOnline
+      ? 'Offline Library'
+      : activeBrowseMood !== 'All'
+      ? `${activeBrowseMood} Vibe`
+      : priorityArtists.length > 0
+      ? `Picked for your ${priorityArtists[0]} taste`
+      : 'Quick Start';
 
     return `
       <div class="yt-mobile-search-empty artist-reveal">
@@ -188,17 +256,29 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
           </div>
         `}
 
-        <!-- 2. Browse Artists Quick Shelf -->
+        <!-- 2. Browse Moods / Explore Vibes (Spotify-style zero-query discovery) -->
+        ${isOnline && activeFilter !== 'artists' ? `
+          <div class="search-mood-browse-pills">
+            ${SEARCH_MOOD_BROWSE.map(mood => `
+              <button type="button" class="mood-filter-chip search-mood-btn ${activeBrowseMood === mood ? 'active' : ''}" data-mood="${mood}">
+                ${mood}
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        <!-- 3. Browse Artists or Personalized / Mood Discover Shelf -->
         ${activeFilter === 'artists' ? renderArtistsGridHtml(ARTISTS) : `
           <section class="search-section-block">
             <div class="search-section-head">
               <div>
-                <span class="section-eyebrow-txt">${isOnline ? 'Quick Start' : 'Offline Library'}</span>
-                <h3 class="flat-section-title" style="font-size: 16px;">${isOnline ? 'Trending to Search & Play' : 'Ready Offline'}</h3>
+                <span class="section-eyebrow-txt">${escapeHtml(discoverEyebrow)}</span>
+                <h3 class="flat-section-title" style="font-size: 16px;">${isOnline ? (activeBrowseMood !== 'All' ? `${activeBrowseMood} Mix` : 'Recommended to Play') : 'Ready Offline'}</h3>
               </div>
+              ${isMoodLoading ? `<div class="melo-mini-spinner"></div>` : ''}
             </div>
             <div class="flat-track-list">
-              ${discoverPool.slice(0, 10).map((t, idx) => renderTrackRowHtml(t, idx, discoverPool)).join('')}
+              ${discoverPool.slice(0, 12).map((t, idx) => renderTrackRowHtml(t, idx, discoverPool)).join('')}
             </div>
           </section>
         `}
@@ -232,10 +312,28 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
     `;
   }
 
-  function renderTrackRowHtml(track, idx, listRef) {
+  function renderSearchRowSkeletons(count = 7) {
+    return `
+      <section class="search-section-block" aria-hidden="true">
+        <div class="flat-track-list">
+          ${Array.from({ length: count }).map(() => `
+            <div class="yt-search-result-row" style="pointer-events: none;">
+              <div class="search-art-wrap muse-skel"></div>
+              <div class="flat-row-info" style="gap: 6px;">
+                <div class="muse-skel home-skel-line" style="width: 64%; height: 12px;"></div>
+                <div class="muse-skel home-skel-line" style="width: 44%; height: 10px;"></div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  function renderTrackRowHtml(track, idx, listRef, { animIdx = null } = {}) {
     const isCurrent = audioEngine?.currentTrack?.id === track.id || (track.youtubeId && audioEngine?.currentTrack?.youtubeId === track.youtubeId);
     const isPlayingNow = audioEngine?.isPlaying;
-    const isLiked = Storage.isSongLiked(track.id);
+    const isLiked = Storage.isSongLiked(track);
     const isDevice = track.source === 'device' || track.isDeviceTrack;
     const isVideo = track.type === 'Video' || (track.title || '').toLowerCase().includes('official video');
     const typeLabel = isDevice ? 'Device' : (track.type || (isVideo ? 'Video' : 'Song'));
@@ -244,11 +342,13 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
       : (track.durationFormatted && track.durationFormatted !== '0:00' ? track.durationFormatted : '');
     const baseSub = track.subtitle || `${typeLabel} • ${track.artist}${track.views ? ` • ${track.views}` : ''}`;
     const subText = durText && !baseSub.includes(durText) ? `${baseSub} • ${durText}` : baseSub;
+    const animCls = animIdx !== null ? 'spotify-search-row-in' : '';
+    const animStyle = animIdx !== null ? `style="--sp-idx: ${animIdx};"` : '';
 
     return `
-      <div class="yt-search-result-row ${isCurrent ? 'playing' : ''}" data-track-idx="${idx}" data-track-id="${escapeHtml(track.id)}" data-pool="${listRef === searchResults ? 'search' : 'discover'}">
-        <div class="search-art-wrap ${isVideo ? 'is-video' : ''}">
-          <img src="${getTrackArtworkUrl(track)}" alt="${escapeHtml(track.title)}" loading="lazy" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}'" />
+      <div class="yt-search-result-row ${animCls} ${isCurrent ? 'playing' : ''}" ${animStyle} data-track-idx="${idx}" data-track-id="${escapeHtml(track.id)}" data-pool="${listRef === searchResults ? 'search' : 'discover'}">
+        <div class="search-art-wrap muse-skel ${isVideo ? 'is-video' : ''}">
+          <img class="muse-lazy-img" src="${getTrackArtworkUrl(track)}" alt="${escapeHtml(track.title)}" loading="lazy" onload="this.classList.add('is-loaded')" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}';this.classList.add('is-loaded')" />
           ${isCurrent && isPlayingNow ? `
             <div class="search-art-eq-overlay">
               <div class="mini-eq-bars" style="--eq-color: #FFF;"><span></span><span></span><span></span></div>
@@ -269,6 +369,56 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
         </div>
       </div>
     `;
+  }
+
+  function renderPlaylistSearchRowHtml(pl, { animIdx = null } = {}) {
+    const isSaved = Storage.isRemotePlaylistSaved(pl.browseId);
+    const metaLabel = `Playlist • ${pl.curator || 'YouTube Music'}${pl.trackCountText ? ` • ${pl.trackCountText}` : ''}`;
+    const animCls = animIdx !== null ? 'spotify-search-row-in' : '';
+    const animStyle = animIdx !== null ? `style="--sp-idx: ${animIdx};"` : '';
+    return `
+      <div class="yt-search-result-row search-playlist-row ${animCls}" ${animStyle} data-browse-id="${escapeHtml(pl.browseId)}">
+        <div class="search-art-wrap muse-skel is-playlist">
+          <img class="muse-lazy-img" src="${pl.cover || DEFAULT_FALLBACK_COVER}" alt="${escapeHtml(pl.title)}" loading="lazy" onload="this.classList.add('is-loaded')" onerror="this.onerror=null;this.src='${DEFAULT_FALLBACK_COVER}';this.classList.add('is-loaded')" />
+          <span class="search-playlist-badge" aria-hidden="true">${Icons.music(10)}</span>
+        </div>
+        <div class="flat-row-info">
+          <span class="flat-row-title">${escapeHtml(pl.title)}</span>
+          <span class="flat-row-sub">${escapeHtml(metaLabel)}</span>
+        </div>
+        <div class="flat-row-trailing">
+          ${isSaved ? `<span class="search-playlist-saved-pill">${Icons.check(11)} Saved</span>` : ''}
+          <span class="btn-flat-more" style="pointer-events: none;">${Icons.chevronRight(16)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildUnifiedSearchRows(rankedTracks, playlists, filter) {
+    if (filter !== 'all' || !Array.isArray(playlists) || playlists.length === 0) {
+      return rankedTracks.map((t, idx) => ({ kind: 'track', item: t, trackIdx: idx }));
+    }
+
+    const woven = [];
+    const plSlice = playlists.slice(0, 4);
+    let plIdx = 0;
+
+    if (rankedTracks.length === 0) {
+      return plSlice.map((pl) => ({ kind: 'playlist', item: pl }));
+    }
+
+    rankedTracks.forEach((t, idx) => {
+      woven.push({ kind: 'track', item: t, trackIdx: idx });
+      // Weave matching playlists gently after the top 2 results, then every 4 songs
+      if (plIdx < plSlice.length && (idx === 1 || (idx > 2 && (idx - 1) % 4 === 0))) {
+        woven.push({ kind: 'playlist', item: plSlice[plIdx++] });
+      }
+    });
+
+    while (plIdx < plSlice.length) {
+      woven.push({ kind: 'playlist', item: plSlice[plIdx++] });
+    }
+    return woven;
   }
 
   function renderBodyHtml() {
@@ -303,11 +453,40 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
       `;
     }
 
+    if (activeFilter === 'playlists') {
+      if (isSearching && playlistResults.length === 0) {
+        return `<div class="yt-mobile-search-active">${renderSearchRowSkeletons(6)}</div>`;
+      }
+      const plSig = `${trimmedLower}__playlists__${playlistResults.length}`;
+      const animatePl = playlistResults.length > 0 && plSig !== lastAnimatedResultSig;
+      return `
+        <div class="yt-mobile-search-active" data-result-sig="${escapeHtml(animatePl ? plSig : '')}">
+          ${playlistResults.length > 0 ? `
+            <section class="search-section-block">
+              <div class="search-section-head">
+                <span class="section-label-caps" style="margin-bottom: 0;">Playlists (${playlistResults.length})</span>
+                ${isSearching ? `<div class="melo-mini-spinner"></div>` : ''}
+              </div>
+              <div class="flat-track-list">
+                ${playlistResults.map((pl, rIdx) => renderPlaylistSearchRowHtml(pl, { animIdx: animatePl ? rIdx : null })).join('')}
+              </div>
+            </section>
+          ` : `
+            <div class="flat-empty-state">
+              <div class="flat-empty-icon">${Icons.music(26)}</div>
+              <p class="flat-empty-title">No playlists for "${escapeHtml(trimmed)}"</p>
+              <span class="flat-empty-sub">Try another artist, mood, or playlist keyword.</span>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
     // Merge direct YT suggestion items & full search results, respecting activeFilter (All / Songs / Videos)
     const rawPool = [];
     const seenKeys = new Set();
     const pushUnique = (item) => {
-      if (!item || !item.title) return;
+      if (!item || !item.title || isCompilationOrMegaMixTrack(item)) return;
       const vidKey = item.videoId || item.youtubeId || item.id || `${item.title}-${item.artist}`;
       if (seenKeys.has(vidKey)) return;
       seenKeys.add(vidKey);
@@ -317,7 +496,7 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
     searchResults.forEach(pushUnique);
     (searchSuggestions?.items || []).forEach(pushUnique);
 
-    const filteredItems = rawPool.filter(track => {
+    const rawFiltered = rawPool.filter(track => {
       if (activeFilter === 'videos') {
         return track.type === 'Video' || (track.title && track.title.toLowerCase().includes('video'));
       }
@@ -326,19 +505,18 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
       }
       return true;
     });
+    const filteredItems = tasteEngine.rankSearchResults(rawFiltered, trimmed, activeFilter);
+    const unifiedRows = buildUnifiedSearchRows(filteredItems, playlistResults, activeFilter);
+    const resultSig = unifiedRows.length > 0 ? `${trimmedLower}__${activeFilter}` : '';
+    const animateRows = Boolean(resultSig && resultSig !== lastAnimatedResultSig);
 
-    if (isSearching && filteredItems.length === 0 && matchingHistory.length === 0 && ytQuerySuggestions.length === 0) {
-      return `
-        <div class="page-loading-center compact">
-          <div class="ceramic-spinner"></div>
-          <span>Searching MUSE catalog...</span>
-        </div>
-      `;
+    if (isSearching && filteredItems.length === 0 && playlistResults.length === 0 && matchingHistory.length === 0 && ytQuerySuggestions.length === 0) {
+      return `<div class="yt-mobile-search-active">${renderSearchRowSkeletons(7)}</div>`;
     }
 
     return `
-      <div class="yt-mobile-search-active">
-        <!-- 1. Query Autocomplete Suggestions (Matching History + Live YTMusic Suggestions) -->
+      <div class="yt-mobile-search-active" data-result-sig="${escapeHtml(animateRows ? resultSig : '')}">
+        <!-- 1. Query Autocomplete Suggestions (Matching History + Live YTMusic Suggestions + Fill Arrow) -->
         ${(matchingHistory.length > 0 || ytQuerySuggestions.length > 0) ? `
           <div class="search-suggest-list compact-gap">
             ${matchingHistory.map(histText => `
@@ -357,6 +535,9 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
                 <div class="search-suggest-row is-yt-suggest" data-query="${escapeHtml(text)}">
                   <span class="suggest-icon-col">${Icons.search(15)}</span>
                   ${renderHighlightedQuery(text, trimmed)}
+                  <button type="button" class="btn-flat-more btn-fill-suggest-query" data-fill-query="${escapeHtml(text)}" title="Fill search">
+                    ↗
+                  </button>
                 </div>
               `;
             }).join('')}
@@ -380,20 +561,18 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
           </div>
         ` : ''}
 
-        <!-- 3. Playable Music Results -->
-        ${isSearching && filteredItems.length === 0 ? `
-          <div class="page-loading-center compact" style="min-height: 150px;">
-            <div class="ceramic-spinner" style="width: 26px; height: 26px;"></div>
-            <span>Loading catalog matches...</span>
-          </div>
-        ` : filteredItems.length > 0 ? `
+        <!-- 3. Unified Search Results (Top song #1 on list + woven playlists in All mode, filtered cleanly by top pills) -->
+        ${isSearching && unifiedRows.length === 0 ? renderSearchRowSkeletons(7) : unifiedRows.length > 0 ? `
           <section class="search-section-block">
             <div class="search-section-head">
-              <span class="section-label-caps" style="margin-bottom: 0;">${activeFilter === 'videos' ? 'Videos' : activeFilter === 'songs' ? 'Songs' : 'Top Results'} (${filteredItems.length})</span>
+              <span class="section-label-caps" style="margin-bottom: 0;">${activeFilter === 'videos' ? `Videos (${filteredItems.length})` : activeFilter === 'songs' ? `Songs (${filteredItems.length})` : 'Top Results'}</span>
               ${isSearching ? `<div class="melo-mini-spinner"></div>` : ''}
             </div>
             <div class="flat-track-list" id="search-track-results-rows">
-              ${filteredItems.map((t, idx) => renderTrackRowHtml(t, idx, searchResults)).join('')}
+              ${unifiedRows.map((entry, rIdx) => entry.kind === 'playlist'
+                ? renderPlaylistSearchRowHtml(entry.item, { animIdx: animateRows ? rIdx : null })
+                : renderTrackRowHtml(entry.item, entry.trackIdx, searchResults, { animIdx: animateRows ? rIdx : null })
+              ).join('')}
             </div>
           </section>
         ` : (!matchedArtist && matchingHistory.length === 0 && ytQuerySuggestions.length === 0) ? `
@@ -410,17 +589,38 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
   function refreshResults() {
     const listEl = container.querySelector('#search-results-list');
     if (!listEl) return;
-    listEl.innerHTML = renderBodyHtml();
-    bindDynamicEvents();
+    try {
+      listEl.innerHTML = renderBodyHtml();
+      const renderedSig = listEl.querySelector('[data-result-sig]')?.dataset?.resultSig;
+      if (renderedSig) {
+        lastAnimatedResultSig = renderedSig;
+      }
+      listEl.querySelectorAll('img.muse-lazy-img').forEach((img) => {
+        if (img.complete && img.naturalWidth > 0) img.classList.add('is-loaded');
+      });
+      bindDynamicEvents();
+    } catch (err) {
+      console.warn('Search render recovery:', err);
+      listEl.innerHTML = `
+        <div class="flat-empty-state">
+          <div class="flat-empty-icon">${Icons.search(26)}</div>
+          <p class="flat-empty-title">Could not render search results</p>
+          <span class="flat-empty-sub">Please try another search query.</span>
+        </div>
+      `;
+    }
   }
 
   async function executeSearch(q) {
     const seq = ++searchSeq;
+    clearTimeout(searchWatchdog);
     const trimmed = (q || '').trim();
     if (!trimmed) {
       searchResults = [];
+      playlistResults = [];
       searchSuggestions = { queries: [], items: [] };
       artistResults = [...ARTISTS];
+      lastAnimatedResultSig = '';
       isSearching = false;
       refreshResults();
       return;
@@ -441,6 +641,9 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
         (t.artist && t.artist.toLowerCase().includes(qLower)) ||
         (t.album && t.album.toLowerCase().includes(qLower))
       ).map(t => ({ ...t, durationFormatted: formatTime(t.duration) }));
+      playlistResults = Storage.getPlaylists().filter(pl =>
+        (pl.title || '').toLowerCase().includes(qLower)
+      );
       artistResults = ARTISTS.filter(a => a.name.toLowerCase().includes(qLower));
       isSearching = false;
       refreshResults();
@@ -448,28 +651,57 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
     }
 
     isSearching = true;
+    searchResults = [...deviceMatches];
+    playlistResults = [];
     refreshResults();
 
-    try {
-      const [ytResults, ytSugg, worldwideArt] = await Promise.all([
-        homeFeedService.searchYTMusic(trimmed, activeFilter),
-        homeFeedService.getSearchSuggestions(trimmed),
-        activeFilter === 'artists'
-          ? musicSearchService.searchArtistsWorldwide(trimmed).catch(() => [])
-          : Promise.resolve([])
-      ]);
+    // Watchdog prevents any hung network bridge call from trapping the spinner forever
+    searchWatchdog = setTimeout(() => {
+      if (seq === searchSeq && isSearching) {
+        isSearching = false;
+        refreshResults();
+      }
+    }, 7500);
 
+    try {
+      const shouldSearchTracks = activeFilter !== 'playlists' && activeFilter !== 'artists';
+      const shouldSearchPlaylists = activeFilter === 'all' || activeFilter === 'playlists';
+
+      const tracksTask = shouldSearchTracks
+        ? homeFeedService.searchYTMusic(trimmed, activeFilter).catch(() => [])
+        : Promise.resolve([]);
+      const suggTask = homeFeedService.getSearchSuggestions(trimmed).catch(() => ({ queries: [], items: [] }));
+      const artistsTask = activeFilter === 'artists'
+        ? musicSearchService.searchArtistsWorldwide(trimmed).catch(() => [])
+        : Promise.resolve([]);
+      const playlistsTask = shouldSearchPlaylists
+        ? homeFeedService.searchPlaylists(trimmed, { quickMode: activeFilter === 'all' }).catch(() => [])
+        : Promise.resolve([]);
+
+      // Update UI incrementally as suggestions & playlists finish, never blocking primary song results
+      suggTask.then((ytSugg) => {
+        if (seq !== searchSeq) return;
+        searchSuggestions = ytSugg || { queries: [], items: [] };
+        refreshResults();
+      });
+
+      playlistsTask.then((ytPlaylists) => {
+        if (seq !== searchSeq) return;
+        playlistResults = ytPlaylists || [];
+        if (activeFilter === 'playlists') isSearching = false;
+        refreshResults();
+      });
+
+      const [ytResults, worldwideArt] = await Promise.all([tracksTask, artistsTask]);
       if (seq !== searchSeq) return;
 
-      const combined = [...deviceMatches];
+      const combined = shouldSearchTracks ? [...deviceMatches] : [];
       (ytResults || []).forEach(r => {
-        if (!combined.some(c => c.id === r.id || (r.videoId && c.videoId === r.videoId))) {
+        if (!isCompilationOrMegaMixTrack(r) && !combined.some(c => c.id === r.id || (r.videoId && c.videoId === r.videoId))) {
           combined.push(r);
         }
       });
-
       searchResults = combined;
-      searchSuggestions = ytSugg || { queries: [], items: [] };
 
       if (activeFilter === 'artists') {
         const localArt = ARTISTS.filter(a => a.name.toLowerCase().includes(qLower));
@@ -481,9 +713,17 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
         });
         artistResults = mergedArt;
       }
+
+      if (activeFilter !== 'playlists') {
+        isSearching = false;
+        refreshResults();
+      }
+
+      await Promise.allSettled([suggTask, playlistsTask]);
     } catch (e) {
       console.warn('Search error:', e);
     } finally {
+      clearTimeout(searchWatchdog);
       if (seq === searchSeq) {
         isSearching = false;
         refreshResults();
@@ -525,9 +765,61 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
 
     listEl.querySelectorAll('.search-suggest-row').forEach(row => {
       row.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-remove-history-row')) return;
+        if (e.target.closest('.btn-remove-history-row') || e.target.closest('.btn-fill-suggest-query')) return;
         const q = row.dataset.query;
-        if (q) runImmediateQuery(q);
+        if (q) {
+          tasteEngine.recordSearchIntent(q);
+          runImmediateQuery(q);
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.btn-fill-suggest-query').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const fillQ = btn.dataset.fillQuery;
+        const input = container.querySelector('#global-search-input');
+        const clearBtn = container.querySelector('#btn-clear-search');
+        if (input && fillQ) {
+          searchQuery = fillQ;
+          input.value = fillQ;
+          if (clearBtn) clearBtn.style.display = 'inline-flex';
+          input.focus();
+          executeSearch(fillQ);
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.search-mood-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const mood = btn.dataset.mood || 'All';
+        if (mood === activeBrowseMood) return;
+        activeBrowseMood = mood;
+        if (mood === 'All') {
+          moodBrowseTracks = [];
+          isMoodLoading = false;
+          refreshResults();
+          return;
+        }
+        isMoodLoading = true;
+        refreshResults();
+        const tracks = await homeFeedService.getMoodFeed(mood).catch(() => []);
+        moodBrowseTracks = tracks || [];
+        isMoodLoading = false;
+        if (!searchQuery.trim() && container.querySelector('#view-search')) {
+          refreshResults();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.search-playlist-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const bId = row.dataset.browseId;
+        const pl = playlistResults.find(p => String(p.browseId) === String(bId) || String(p.id) === String(bId));
+        if (pl && onOpenPlaylist) {
+          if (searchQuery.trim()) Storage.addSearchHistory(pl.title || searchQuery.trim());
+          onOpenPlaylist(pl);
+        }
       });
     });
 
@@ -535,6 +827,7 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
       const name = e.currentTarget.dataset.artistName;
       if (!name) return;
       Storage.addSearchHistory(name);
+      tasteEngine.recordSearchIntent(name, { artist: name });
       const found = findMatchedArtist(name.toLowerCase()) || { name, genre: 'Artist' };
       if (onOpenArtist) onOpenArtist(found.name ? found : { name, photo: found.cover, genre: 'Artist' });
     });
@@ -544,15 +837,16 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
         const artistName = tile.dataset.artistName;
         if (!artistName) return;
         Storage.addSearchHistory(artistName);
+        tasteEngine.recordSearchIntent(artistName, { artist: artistName });
         const found = artistResults.find(a => a.name === artistName) || ARTISTS.find(a => a.name === artistName) || { name: artistName, genre: 'Artist' };
         if (onOpenArtist) onOpenArtist(found);
       });
     });
 
-    const currentDiscoverPool = isOnline ? SAMPLE_TRACKS : getOfflineLibraryTracks();
+    const currentDiscoverPool = getPersonalizedDiscoverPool();
     const combinedPlayablePool = [...searchResults, ...(searchSuggestions?.items || []), ...currentDiscoverPool];
 
-    listEl.querySelectorAll('.yt-search-result-row').forEach(row => {
+    listEl.querySelectorAll('.yt-search-result-row:not(.search-playlist-row)').forEach(row => {
       row.addEventListener('click', (e) => {
         if (e.target.closest('.btn-row-like') || e.target.closest('.btn-search-more')) return;
         const trackId = row.dataset.trackId;
@@ -566,7 +860,10 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
         }
 
         const qTrim = searchQuery.trim();
-        if (qTrim) Storage.addSearchHistory(track.title || qTrim);
+        if (qTrim) {
+          Storage.addSearchHistory(track.title || qTrim);
+          tasteEngine.recordSearchIntent(qTrim, track);
+        }
 
         const isDevice = track.source === 'device' || track.isDeviceTrack;
         if (audioEngine) {
@@ -633,7 +930,7 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
         catButtons.forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         activeFilter = btn.dataset.filter;
-        if (activeFilter === 'artists' && searchQuery.trim() && isOnline) {
+        if ((activeFilter === 'artists' || activeFilter === 'playlists') && searchQuery.trim() && isOnline) {
           executeSearch(searchQuery.trim());
         } else {
           refreshResults();
@@ -689,6 +986,11 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
   const onLikedChanged = () => {
     if (container.querySelector('#view-search')) refreshResults();
   };
+  const onPlaylistsChanged = () => {
+    if (container.querySelector('#view-search') && (activeFilter === 'playlists' || activeFilter === 'all')) {
+      refreshResults();
+    }
+  };
   const unsubTrack = audioEngine?.subscribe('trackChange', () => {
     if (container.querySelector('#view-search')) refreshResults();
   });
@@ -697,10 +999,13 @@ export function renderSearchView(container, { audioEngine, onSelectTrack, onOpen
   });
 
   window.addEventListener('melo-liked-changed', onLikedChanged);
+  window.addEventListener('melo-playlists-changed', onPlaylistsChanged);
   container._cleanupSearch = () => {
     clearTimeout(searchTimeout);
+    clearTimeout(searchWatchdog);
     clearTimeout(entryTimer);
     window.removeEventListener('melo-liked-changed', onLikedChanged);
+    window.removeEventListener('melo-playlists-changed', onPlaylistsChanged);
     if (typeof unsubNet === 'function') unsubNet();
     if (typeof unsubTrack === 'function') unsubTrack();
     if (typeof unsubPlay === 'function') unsubPlay();

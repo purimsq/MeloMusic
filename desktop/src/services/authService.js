@@ -12,6 +12,8 @@ import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { resolveApiUrl } from '../config/api.js';
 import { networkService } from './networkService.js';
 import { playerStore, getOrCreateDesktopDeviceId, sanitizeForFirestore } from './playerStore.js';
+import { desktopTasteEngine } from './tasteEngine.js';
+import { desktopShareService } from './shareService.js';
 
 const MAX_CONCURRENT_DEVICES = 5; // Supports at least 3+ simultaneous devices per account
 
@@ -66,7 +68,7 @@ class AuthService {
       uid: user.uid,
       name: data.name || user.displayName || fallbackName,
       email: user.email || data.email,
-      photoURL: data.photoURL || user.photoURL || null,
+      photoURL: data.photoCleared ? null : (data.photoURL || user.photoURL || null),
       isLoggedIn: true,
       provider: providerId,
       favoriteArtists: artists,
@@ -76,6 +78,9 @@ class AuthService {
 
     if (Array.isArray(data.favoriteArtists) && data.favoriteArtists.length > 0) {
       localStorage.setItem(STORAGE_KEYS.FAVORITE_ARTISTS, JSON.stringify(data.favoriteArtists));
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('muse-pc-artists-changed', { detail: data.favoriteArtists }));
+      }
     }
 
     const wasHydrated = playerStore.isCloudHydratedFor(user.uid);
@@ -96,7 +101,12 @@ class AuthService {
       }
     }
     if (Array.isArray(data.recentActivity)) {
-      playerStore.setRecentActivityFromCloud(data.recentActivity);
+      mergedLocalExtras = playerStore.mergeRecentActivityFromCloud(data.recentActivity) || mergedLocalExtras;
+    }
+    if (data.tasteProfile && typeof data.tasteProfile === 'object') {
+      mergedLocalExtras = desktopTasteEngine.mergeFromCloud(data.tasteProfile) || mergedLocalExtras;
+    } else {
+      desktopTasteEngine.seedFromLibraryIfSparse();
     }
 
     playerStore.setCloudHydratedUid(user.uid);
@@ -106,6 +116,8 @@ class AuthService {
 
     this.userProfile = profile;
     this.setUserProfile(profile);
+    desktopShareService.syncPublicProfile(user, profile).catch(() => {});
+    desktopShareService.startNotificationsListener(user.uid);
     return profile;
   }
 
@@ -219,7 +231,7 @@ class AuthService {
     }
   }
 
-  setFavoriteArtists(artists) {
+  setFavoriteArtists(artists, addedArtists = []) {
     try {
       localStorage.setItem(STORAGE_KEYS.FAVORITE_ARTISTS, JSON.stringify(artists));
       if (this.userProfile) {
@@ -227,6 +239,7 @@ class AuthService {
         this.setUserProfile(this.userProfile);
         this.notifyListeners(this.userProfile);
       }
+      desktopTasteEngine.syncSelectedArtists(artists, addedArtists);
       // Sync to Firestore if user is logged in
       const activeUser = this.currentUser || auth?.currentUser;
       if (activeUser && db) {
@@ -597,6 +610,104 @@ class AuthService {
     }
   }
 
+  async updateProfilePhoto(imageDataUrl) {
+    if (!networkService.isOnline && !navigator.onLine) {
+      throw new Error('Internet connection required to upload a profile photo.');
+    }
+    const user = auth?.currentUser;
+    const currentProfile = this.userProfile || this.getUserProfile();
+    if (!user?.uid || currentProfile?.isGuest) {
+      throw new Error('Sign in with a MUSE account to add a profile picture.');
+    }
+
+    const idToken = await user.getIdToken();
+    const res = await fetch(resolveApiUrl('/api/avatar'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: user.uid, idToken, imageDataUrl })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.photoURL) {
+      throw new Error(data?.error || `Upload failed (${res.status})`);
+    }
+
+    const nextPhotoUrl = data.photoURL;
+    const nextProfile = {
+      ...(currentProfile || {}),
+      uid: user.uid,
+      name: currentProfile?.name || user.displayName || 'MUSE Listener',
+      email: user.email || currentProfile?.email || '',
+      photoURL: nextPhotoUrl,
+      isLoggedIn: true
+    };
+
+    try {
+      await updateProfile(user, { photoURL: nextPhotoUrl });
+    } catch {}
+
+    if (db) {
+      await setDoc(doc(db, 'users', user.uid), {
+        photoURL: nextPhotoUrl,
+        photoCleared: false,
+        updatedAt: Date.now()
+      }, { merge: true }).catch(() => {});
+    }
+
+    this.userProfile = nextProfile;
+    this.setUserProfile(nextProfile);
+    await desktopShareService.syncPublicProfile(user, nextProfile);
+    this.notifyListeners(nextProfile);
+    return nextProfile;
+  }
+
+  async removeProfilePhoto() {
+    if (!networkService.isOnline && !navigator.onLine) {
+      throw new Error('Internet connection required to remove your profile photo.');
+    }
+    const user = auth?.currentUser;
+    const currentProfile = this.userProfile || this.getUserProfile();
+    if (!user?.uid || currentProfile?.isGuest) {
+      throw new Error('Sign in with a MUSE account to edit your profile picture.');
+    }
+
+    try {
+      const idToken = await user.getIdToken();
+      await fetch(resolveApiUrl('/api/avatar'), {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid: user.uid, idToken })
+      });
+    } catch {}
+
+    const nextProfile = {
+      ...(currentProfile || {}),
+      uid: user.uid,
+      name: currentProfile?.name || user.displayName || 'MUSE Listener',
+      email: user.email || currentProfile?.email || '',
+      photoURL: null,
+      isLoggedIn: true
+    };
+
+    try {
+      await updateProfile(user, { photoURL: '' });
+    } catch {}
+
+    if (db) {
+      await setDoc(doc(db, 'users', user.uid), {
+        photoURL: null,
+        photoCleared: true,
+        updatedAt: Date.now()
+      }, { merge: true }).catch(() => {});
+    }
+
+    this.userProfile = nextProfile;
+    this.setUserProfile(nextProfile);
+    await desktopShareService.syncPublicProfile(user, nextProfile);
+    this.notifyListeners(nextProfile);
+    return nextProfile;
+  }
+
   async signOut() {
     const uid = this.currentUser?.uid || this.userProfile?.uid;
     if (!this.userProfile?.isGuest && playerStore.isCloudHydratedFor(uid)) {
@@ -605,6 +716,7 @@ class AuthService {
       } catch {}
     }
     this.stopCloudRealtimeSync();
+    desktopShareService.stopNotificationsListener();
     try {
       if (auth) await signOut(auth);
     } catch (e) {}
@@ -612,6 +724,7 @@ class AuthService {
     this.userProfile = null;
     this.setUserProfile(null);
     playerStore.clearSessionForAccountSwitch();
+    desktopTasteEngine.resetSessionCache();
     this.notifyListeners(null);
   }
 }

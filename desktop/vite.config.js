@@ -7,6 +7,9 @@ export default defineConfig({
   server: {
     port: 5174,
     host: true,
+    fs: {
+      allow: ['..']
+    },
     proxy: {
       '/api': {
         target: 'https://melo-music-azure.vercel.app',

@@ -42,5 +42,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setTitleBarOverlay: (options) => {
     ipcRenderer.send('window:set-titlebar-overlay', options);
   },
+  showNotification: (payload) => {
+    ipcRenderer.send('app:show-notification', payload);
+  },
+  onNotificationClicked: (callback) => {
+    const handler = (_event, data) => {
+      if (typeof callback === 'function') callback(data);
+    };
+    ipcRenderer.on('app:notification-clicked', handler);
+    return () => ipcRenderer.removeListener('app:notification-clicked', handler);
+  },
   fetchInnerTube: (endpoint, payload) => ipcRenderer.invoke('yt:innertube', { endpoint, payload })
 });

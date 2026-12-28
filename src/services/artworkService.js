@@ -11,15 +11,18 @@ export function getTrackArtworkUrl(track) {
   if (!track) return DEFAULT_FALLBACK_COVER;
 
   // 1. Check in-memory cache
-  if (artworkMemoryCache.has(track.id)) {
-    return artworkMemoryCache.get(track.id);
+  const cacheKey = track.id || track.youtubeId || track.videoId;
+  if (cacheKey && artworkMemoryCache.has(cacheKey)) {
+    return artworkMemoryCache.get(cacheKey);
   }
 
-  const rawCover = track.cover;
+  const isSvgFallback = (url) => typeof url === 'string' && url.startsWith('data:image/svg+xml');
+  const rawCover = [track.cover, track.thumbnail, track.artwork, track.image]
+    .find((val) => typeof val === 'string' && val.trim() && !isSvgFallback(val));
 
-  // 2. Standard web/http/https or base64 data URL
+  // 2. Standard web/http/https or base64 data URL (excluding SVG placeholder)
   if (rawCover && (rawCover.startsWith('http://') || rawCover.startsWith('https://') || rawCover.startsWith('data:'))) {
-    artworkMemoryCache.set(track.id, rawCover);
+    if (cacheKey) artworkMemoryCache.set(cacheKey, rawCover);
     return rawCover;
   }
 
@@ -31,7 +34,7 @@ export function getTrackArtworkUrl(track) {
       try {
         const b64 = window.AndroidMusicBridge.getAlbumArt(trackId, albumId);
         if (b64 && b64.startsWith('data:image/')) {
-          artworkMemoryCache.set(track.id, b64);
+          if (cacheKey) artworkMemoryCache.set(cacheKey, b64);
           track.cover = b64;
           return b64;
         }
@@ -41,7 +44,18 @@ export function getTrackArtworkUrl(track) {
     }
   }
 
-  // 4. Safe consistent fallback cover
+  // 4. Derive YouTube thumbnail for remote streamed tracks missing stored cover/thumbnail URLs
+  const isLocalTrack = Boolean(track.isLocal || track.isDeviceTrack || String(track.id || '').startsWith('local_'));
+  if (!isLocalTrack) {
+    const ytId = String(track.youtubeId || track.videoId || (track.isYoutube ? track.id : '') || '').trim();
+    if (/^[a-zA-Z0-9_-]{11}$/.test(ytId)) {
+      const ytThumb = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+      if (cacheKey) artworkMemoryCache.set(cacheKey, ytThumb);
+      return ytThumb;
+    }
+  }
+
+  // 5. Safe consistent fallback cover
   return DEFAULT_FALLBACK_COVER;
 }
 

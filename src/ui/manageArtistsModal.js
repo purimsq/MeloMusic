@@ -10,7 +10,8 @@ export function showManageArtistsModal({ onSave } = {}) {
   const existing = document.getElementById('muse-manage-artists-sheet');
   if (existing) existing.remove();
 
-  const savedSet = new Set(Storage.getFavoriteArtists());
+  const initialSavedIds = new Set(Storage.getFavoriteArtists());
+  const savedSet = new Set(initialSavedIds);
   let allArtists = [...ARTISTS];
   let debounceTimer = null;
 
@@ -152,7 +153,14 @@ export function showManageArtistsModal({ onSave } = {}) {
       return;
     }
     const nextIds = Array.from(savedSet);
-    Storage.setFavoriteArtists(nextIds);
+    const selectedObjects = nextIds.map((id) => allArtists.find((a) => a.id === id)).filter(Boolean);
+    const addedObjects = nextIds
+      .filter((id) => !initialSavedIds.has(id))
+      .map((id) => allArtists.find((a) => a.id === id) || id);
+    if (selectedObjects.length > 0) {
+      Storage.cacheArtistsMetadata(selectedObjects);
+    }
+    Storage.setFavoriteArtists(nextIds, addedObjects);
     emitToast('Artists updated & mixes refreshed');
     close();
     if (onSave) onSave(nextIds);

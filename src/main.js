@@ -3,6 +3,8 @@ import './style.css';
 import { Icons } from './ui/icons.js';
 import { audioEngine } from './services/audioEngine.js';
 import { DEFAULT_FALLBACK_COVER } from './data/samples.js';
+import { ARTISTS } from './data/artists.js';
+import { generateCuratedMixes } from './data/mixGenerator.js';
 import { getTrackArtworkUrl } from './services/artworkService.js';
 
 // Views
@@ -18,6 +20,10 @@ import { renderProfileView } from './ui/profileView.js';
 import { renderArtistView } from './ui/artistView.js';
 import { renderAlbumView } from './ui/albumView.js';
 import { renderRecentView } from './ui/recentView.js';
+import { renderNotificationsView } from './ui/notificationsView.js';
+import { pushService } from './services/pushService.js';
+import { shareService } from './services/shareService.js';
+import { renderMixStudioView } from './ui/mixStudioView.js';
 import { renderManageArtistsView } from './ui/manageArtistsView.js';
 
 // Modals & Sheets
@@ -41,6 +47,10 @@ class App {
     this.isArtistViewOpen = false;
     this.isAlbumViewOpen = false;
     this.isRecentViewOpen = false;
+    this.isNotificationsViewOpen = false;
+    this.notificationsApi = null;
+    this.isMixStudioViewOpen = false;
+    this.mixStudioApi = null;
     this.isManageArtistsViewOpen = false;
     this.manageArtistsApi = null;
     this.overlayStack = [];
@@ -72,6 +82,8 @@ class App {
           <div id="album-container" style="display: none;"></div>
           <div id="profile-container" style="display: none;"></div>
           <div id="recent-container" style="display: none;"></div>
+          <div id="notifications-container" style="display: none;"></div>
+          <div id="mix-studio-container" style="display: none;"></div>
           <div id="manage-artists-container" style="display: none;"></div>
           <div id="player-container"></div>
         </div>
@@ -190,6 +202,8 @@ class App {
     this.albumContainer = document.querySelector('#album-container');
     this.profileContainer = document.querySelector('#profile-container');
     this.recentContainer = document.querySelector('#recent-container');
+    this.notificationsContainer = document.querySelector('#notifications-container');
+    this.mixStudioContainer = document.querySelector('#mix-studio-container');
     this.manageArtistsContainer = document.querySelector('#manage-artists-container');
     this.playerContainer = document.querySelector('#player-container');
     this.lyricsContainer = document.querySelector('#lyrics-modal-container');
@@ -286,6 +300,9 @@ class App {
       },
       onOpenArtist: (artist) => {
         this.openArtist(artist);
+      },
+      onOpenPlaylist: (playlist) => {
+        this.openPlaylist(playlist);
       }
     });
 
@@ -386,6 +403,13 @@ class App {
     if (hasAccount && Storage.hasCompletedOnboarding()) {
       this.initHomeView();
       this.transitionToHome();
+      const pendingTap = pushService.consumePendingLaunchTap();
+      if (pendingTap) {
+        setTimeout(() => {
+          if (pendingTap.notifId) shareService.markAsRead(pendingTap.notifId).catch(() => {});
+          this.openNotifications();
+        }, 120);
+      }
     } else if (hasAccount) {
       this.navigateTo('artist-select', false);
     } else {
@@ -405,6 +429,12 @@ class App {
       },
       onOpenRecent: () => {
         this.openRecent();
+      },
+      onOpenNotifications: () => {
+        this.openNotifications();
+      },
+      onOpenMixStudio: () => {
+        this.openMixStudio();
       },
       onOpenProfile: () => {
         this.openProfile();
@@ -450,6 +480,20 @@ class App {
     this.overlayStack.push(name);
   }
 
+  _ensureViewportContainer(id) {
+    let el = document.getElementById(id);
+    if (!el) {
+      const viewport = document.querySelector('#views-viewport');
+      if (viewport) {
+        el = document.createElement('div');
+        el.id = id;
+        el.style.display = 'none';
+        viewport.appendChild(el);
+      }
+    }
+    return el;
+  }
+
   _hideAllOverlayContainers() {
     if (this.manageArtistsContainer) this.manageArtistsContainer.style.display = 'none';
     if (this.artistContainer) this.artistContainer.style.display = 'none';
@@ -457,6 +501,8 @@ class App {
     if (this.profileContainer) this.profileContainer.style.display = 'none';
     if (this.playlistContainer) this.playlistContainer.style.display = 'none';
     if (this.recentContainer) this.recentContainer.style.display = 'none';
+    if (this.notificationsContainer) this.notificationsContainer.style.display = 'none';
+    if (this.mixStudioContainer) this.mixStudioContainer.style.display = 'none';
     if (this.homeContainer) this.homeContainer.style.display = 'none';
     if (this.searchContainer) this.searchContainer.style.display = 'none';
     if (this.libraryContainer) this.libraryContainer.style.display = 'none';
@@ -492,6 +538,12 @@ class App {
     } else if (prev === 'recent' && this.recentContainer?.innerHTML) {
       this.isRecentViewOpen = true;
       this.recentContainer.style.display = 'block';
+    } else if (prev === 'notifications' && this.notificationsContainer?.innerHTML) {
+      this.isNotificationsViewOpen = true;
+      this.notificationsContainer.style.display = 'block';
+    } else if (prev === 'mix-studio' && this.mixStudioContainer?.innerHTML) {
+      this.isMixStudioViewOpen = true;
+      this.mixStudioContainer.style.display = 'block';
     } else {
       this.overlayStack = [];
       this.switchMainTab(this.currentMainTab, false);
@@ -799,6 +851,126 @@ class App {
     }
   }
 
+  openNotifications(pushHistory = true) {
+    if (pushHistory) {
+      history.pushState({ view: 'notifications' }, '');
+    }
+
+    this.isNotificationsViewOpen = true;
+    this._pushOverlay('notifications');
+    this.resetAllScroll();
+    this._hideAllOverlayContainers();
+
+    this.notificationsContainer = this._ensureViewportContainer('notifications-container');
+    if (this.notificationsContainer) {
+      this.notificationsContainer.style.display = 'block';
+      this.notificationsContainer.scrollTop = 0;
+    }
+
+    this.notificationsApi = renderNotificationsView(this.notificationsContainer, {
+      audioEngine,
+      onBack: () => {
+        if (history.state?.view === 'notifications') {
+          history.back();
+        } else {
+          this.closeNotificationsView();
+        }
+      },
+      onOpenAuth: () => {
+        history.pushState({ modal: 'auth' }, '');
+        this.authModal.open('login');
+      },
+      onPlaylistImported: (playlist) => {
+        this.openPlaylist(playlist);
+      },
+      onOpenPlaylist: (playlist) => {
+        this.openPlaylist(playlist);
+      },
+      onOpenPlayer: () => this.syncMiniPlayerVisibility(true)
+    });
+
+    if (!this.isPlayerOpen) {
+      this.syncMiniPlayerVisibility(false);
+      this.bottomNav.style.display = 'flex';
+    }
+  }
+
+  closeNotificationsView(restoreTab = true) {
+    this.isNotificationsViewOpen = false;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'notifications');
+    if (this.notificationsApi?.cleanup) {
+      try { this.notificationsApi.cleanup(); } catch {}
+    }
+    this.notificationsApi = null;
+    if (this.notificationsContainer) {
+      this.notificationsContainer.style.display = 'none';
+      this.notificationsContainer.innerHTML = '';
+    }
+    if (restoreTab) {
+      this._restoreUnderneathOverlayOrTab();
+    }
+  }
+
+  openMixStudio(pushHistory = true) {
+    this.mixStudioContainer = this._ensureViewportContainer('mix-studio-container');
+    if (!this.mixStudioContainer) return;
+
+    try {
+      this.mixStudioApi = renderMixStudioView(this.mixStudioContainer, {
+        audioEngine,
+        onBack: () => {
+          if (history.state?.view === 'mix-studio') {
+            history.back();
+          } else {
+            this.closeMixStudioView();
+          }
+        },
+        onOpenPlaylist: (playlist) => {
+          this.closeMixStudioView(false);
+          this.openPlaylist(playlist);
+        },
+        onOpenPlayer: () => this.syncMiniPlayerVisibility(true)
+      });
+    } catch (err) {
+      console.error('Mix Studio open error:', err);
+      this.showToast?.('Could not open Mix Studio right now.');
+      return;
+    }
+
+    if (pushHistory) {
+      history.pushState({ view: 'mix-studio' }, '');
+    }
+
+    this.isMixStudioViewOpen = true;
+    this._pushOverlay('mix-studio');
+    this.resetAllScroll();
+    this._hideAllOverlayContainers();
+
+    this.mixStudioContainer.style.display = 'block';
+    this.mixStudioContainer.scrollTop = 0;
+
+    if (!this.isPlayerOpen) {
+      this.syncMiniPlayerVisibility(false);
+      this.bottomNav.style.display = 'flex';
+    }
+  }
+
+  closeMixStudioView(restoreTab = true) {
+    this.isMixStudioViewOpen = false;
+    this.overlayStack = (this.overlayStack || []).filter(n => n !== 'mix-studio');
+    if (this.mixStudioApi?.cleanup) {
+      try { this.mixStudioApi.cleanup(); } catch {}
+    }
+    this.mixStudioApi = null;
+    if (this.mixStudioContainer) {
+      this.mixStudioContainer.style.display = 'none';
+      this.mixStudioContainer.innerHTML = '';
+    }
+    if (restoreTab) {
+      this._restoreUnderneathOverlayOrTab();
+    }
+  }
+
   openPlaylist(playlist, pushHistory = true) {
     if (pushHistory) {
       history.pushState({ view: 'playlist', playlistId: playlist.id }, '');
@@ -939,6 +1111,35 @@ class App {
     window.addEventListener('melo-toast', (e) => {
       if (e.detail) {
         this.showToast(e.detail.message, e.detail.isSuccess !== false);
+      }
+    });
+
+    // Spotify-style in-app share feedback (suppresses OS push banner when user is inside MUSE)
+    window.addEventListener('muse-inapp-share', (e) => {
+      const item = e?.detail;
+      if (!item || this.isNotificationsViewOpen) return;
+      const sender = String(item.senderName || 'A friend').trim();
+      const label = item.type === 'playlist'
+        ? (item.playlist?.title || 'a playlist')
+        : (item.track?.title || 'a song');
+      this.showToast(`${sender} sent "${label}"`, true);
+    });
+
+    // Push / System Notification Tap Deep-Link -> Opens Notifications Inbox cleanly
+    window.addEventListener('muse-open-notifications', (e) => {
+      const notifId = String(e?.detail?.notifId || '').trim();
+      if (notifId) {
+        shareService.markAsRead(notifId).catch(() => {});
+      }
+      if (!Storage.hasCompletedOnboarding()) return;
+      if (!this.homeContainer || !this.homeContainer.innerHTML) {
+        this.initHomeView();
+      }
+      if (this.isPlayerOpen) {
+        this.closePlayer(false);
+      }
+      if (!this.isNotificationsViewOpen) {
+        this.openNotifications();
       }
     });
 
@@ -1204,6 +1405,8 @@ class App {
       if (top === 'album') { this.closeAlbumView(); return true; }
       if (top === 'artist') { this.closeArtistView(); return true; }
       if (top === 'recent') { this.closeRecentView(); return true; }
+      if (top === 'notifications') { this.closeNotificationsView(); return true; }
+      if (top === 'mix-studio') { this.closeMixStudioView(); return true; }
       if (top === 'playlist') { this.closePlaylistView(); return true; }
     }
 
@@ -1230,6 +1433,14 @@ class App {
     }
     if (this.isRecentViewOpen || this.recentContainer?.style.display === 'block') {
       this.closeRecentView();
+      return true;
+    }
+    if (this.isNotificationsViewOpen || this.notificationsContainer?.style.display === 'block') {
+      this.closeNotificationsView();
+      return true;
+    }
+    if (this.isMixStudioViewOpen || this.mixStudioContainer?.style.display === 'block') {
+      this.closeMixStudioView();
       return true;
     }
     if (this.isPlaylistViewOpen || this.playlistContainer?.style.display === 'block') {
@@ -1297,6 +1508,8 @@ class App {
       this.albumContainer,
       this.profileContainer,
       this.recentContainer,
+      this.notificationsContainer,
+      this.mixStudioContainer,
       this.manageArtistsContainer,
       this.playerContainer
     ];
@@ -1395,6 +1608,12 @@ class App {
       this.isRecentViewOpen = false;
       if (this.recentContainer) this.recentContainer.style.display = 'none';
     }
+    if (this.isNotificationsViewOpen) {
+      this.closeNotificationsView(false);
+    }
+    if (this.isMixStudioViewOpen) {
+      this.closeMixStudioView(false);
+    }
 
     document.querySelectorAll('.nav-tab-item').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === tabName);
@@ -1491,7 +1710,7 @@ class App {
           
           // Re-display mini player and bottom nav only when not on auth/onboarding routes
           const isAuthOrSetup = ['onboarding', 'artist-select', 'setup-loading'].includes(this.currentView);
-          const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen;
+          const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen || this.isNotificationsViewOpen || this.isMixStudioViewOpen;
           if (!isAuthOrSetup && (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay)) {
             this.syncMiniPlayerVisibility(false);
             this.bottomNav.style.display = 'flex';
@@ -1500,7 +1719,7 @@ class App {
       }, 440);
     } else {
       const isAuthOrSetup = ['onboarding', 'artist-select', 'setup-loading'].includes(this.currentView);
-      const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen;
+      const hasVisibleOverlay = this.isPlaylistViewOpen || this.isProfileViewOpen || this.isArtistViewOpen || this.isAlbumViewOpen || this.isRecentViewOpen || this.isNotificationsViewOpen || this.isMixStudioViewOpen;
       if (!isAuthOrSetup && (['home', 'search', 'library'].includes(this.currentMainTab) || hasVisibleOverlay)) {
         this.syncMiniPlayerVisibility(false);
         this.bottomNav.style.display = 'flex';
@@ -1617,9 +1836,36 @@ window.__museSyncImeInset = (rawPx) => {
   imeSettleTimer = setTimeout(syncImeMetrics, 90);
 };
 
+function syncSafeAreaInsets() {
+  try {
+    if (window.AndroidMusicBridge && typeof window.AndroidMusicBridge.getSafeAreaInsetsJson === 'function') {
+      const parsed = JSON.parse(window.AndroidMusicBridge.getSafeAreaInsetsJson() || '{}');
+      const top = Math.max(0, Number(parsed.top) || 0);
+      const bottom = Math.max(0, Number(parsed.bottom) || 0);
+      const rootStyle = document.documentElement.style;
+      if (top > 0) rootStyle.setProperty('--android-safe-top', `${top}px`);
+      if (bottom > 0) rootStyle.setProperty('--android-safe-bottom', `${bottom}px`);
+      if (typeof parsed.imeBottom === 'number') {
+        androidImeRawPx = Math.max(0, parsed.imeBottom);
+      }
+      if (typeof window.AndroidMusicBridge.refreshInsets === 'function') {
+        window.AndroidMusicBridge.refreshInsets();
+      }
+    }
+  } catch {}
+  syncImeMetrics();
+}
+
 window.addEventListener('resize', syncImeMetrics, { passive: true });
 window.visualViewport?.addEventListener('resize', syncImeMetrics, { passive: true });
-syncImeMetrics();
+window.addEventListener('load', syncSafeAreaInsets, { passive: true });
+window.addEventListener('pageshow', syncSafeAreaInsets, { passive: true });
+window.addEventListener('focus', syncSafeAreaInsets, { passive: true });
+window.addEventListener('orientationchange', () => setTimeout(syncSafeAreaInsets, 80), { passive: true });
+syncSafeAreaInsets();
+setTimeout(syncSafeAreaInsets, 140);
+setTimeout(syncSafeAreaInsets, 600);
+window.__museSplashDonePromise?.then?.(() => syncSafeAreaInsets());
 
 document.addEventListener('focusin', (e) => {
   const target = e.target;
@@ -1679,4 +1925,10 @@ if (!document.getElementById('muse-launch-splash')) {
   } else {
     bootstrapApp();
   }
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    try { window.location.reload(); } catch {}
+  });
 }

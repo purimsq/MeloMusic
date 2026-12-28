@@ -2,6 +2,7 @@
 // Persisted in localStorage and synchronized with Firebase Firestore when logged in
 import { auth, db } from './firebase.js';
 import { doc, setDoc } from 'firebase/firestore';
+import { isSameTrackIdentity, mergeRecentTrackLists, getCanonicalTrackKey } from '../../../shared/trackUtils.js';
 
 const DEVICE_ID_KEY = 'muse_pc_device_id';
 const PENDING_CLOUD_SYNC_KEY = 'muse_pc_pending_cloud_sync';
@@ -51,7 +52,7 @@ function normalizeDesktopTrack(t) {
     artist: t.artist || '',
     album: t.album || '',
     duration: dur,
-    durationFormatted: t.durationFormatted || (dur > 0 ? `${mins}:${secs < 10 ? '0' : ''}${secs}` : '3:30'),
+    durationFormatted: t.durationFormatted || (dur > 0 ? `${mins}:${secs < 10 ? '0' : ''}${secs}` : ''),
     cover: t.cover || ''
   };
 }
@@ -184,6 +185,9 @@ class PlayerStore {
 
     this.save(STORAGE_KEYS.LIKED, this.likedSongs);
     this.notify('likedChange', { track, isLiked, message, count: this.likedSongs.length });
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('melo-pc-liked-changed', { detail: { track, isLiked } }));
+    }
     this.scheduleCloudSync();
     return { isLiked, message };
   }
@@ -218,16 +222,7 @@ class PlayerStore {
   }
 
   _isSameTrackIdentity(a, b) {
-    if (!a || !b) return false;
-    if (a.id && b.id && String(a.id) === String(b.id)) return true;
-    const vidA = String(a.videoId || a.youtubeId || (typeof a.id === 'string' && a.id.startsWith('yt-') ? a.id.slice(3) : '') || '').trim();
-    const vidB = String(b.videoId || b.youtubeId || (typeof b.id === 'string' && b.id.startsWith('yt-') ? b.id.slice(3) : '') || '').trim();
-    if (vidA && vidB && vidA === vidB) return true;
-    const tA = (a.title || '').trim().toLowerCase();
-    const tB = (b.title || '').trim().toLowerCase();
-    const artA = (a.artist || '').trim().toLowerCase();
-    const artB = (b.artist || '').trim().toLowerCase();
-    return Boolean(tA && tB && tA === tB && artA && artB && (artA.includes(artB) || artB.includes(artA)));
+    return isSameTrackIdentity(a, b);
   }
 
   setLikedSongsFromCloud(tracks) {
@@ -337,16 +332,35 @@ class PlayerStore {
   }
 
   setRecentActivityFromCloud(recent) {
-    if (!Array.isArray(recent)) return;
+    this.mergeRecentActivityFromCloud(recent);
+  }
+
+  mergeRecentActivityFromCloud(cloudRecent) {
+    if (!Array.isArray(cloudRecent)) return false;
     this.isApplyingCloudUpdate = true;
+    let hasLocalOnly = false;
     try {
-      const capped = recent.slice(0, 34).map(normalizeDesktopTrack).filter(Boolean);
-      this.recentActivity = capped;
-      this.save(STORAGE_KEYS.RECENT, capped);
-      this.notify('recentChange', { recentActivity: capped });
+      const localKeys = new Set((this.recentActivity || []).map((t) => getCanonicalTrackKey(t) || t?.id || t?.videoId).filter(Boolean));
+      const cloudKeys = new Set(cloudRecent.map((t) => getCanonicalTrackKey(t) || t?.id || t?.videoId).filter(Boolean));
+      for (const lk of localKeys) {
+        if (!cloudKeys.has(lk)) {
+          hasLocalOnly = true;
+          break;
+        }
+      }
+      const merged = mergeRecentTrackLists(
+        this.recentActivity,
+        cloudRecent,
+        normalizeDesktopTrack,
+        50
+      );
+      this.recentActivity = merged;
+      this.save(STORAGE_KEYS.RECENT, merged);
+      this.notify('recentChange', { recentActivity: merged });
     } finally {
       this.isApplyingCloudUpdate = false;
     }
+    return hasLocalOnly;
   }
 
   scheduleCloudSync() {
@@ -394,18 +408,36 @@ class PlayerStore {
           ...extra
         });
       };
+      const nowTs = Date.now();
+      let tasteProfilePayload = null;
+      try {
+        const rawTaste = localStorage.getItem('muse_taste_profile_v1');
+        if (rawTaste) {
+          const parsedTaste = JSON.parse(rawTaste);
+          if (parsedTaste && typeof parsedTaste === 'object') {
+            tasteProfilePayload = sanitizeForFirestore({
+              v: parsedTaste.v || 1,
+              seededAt: Number(parsedTaste.seededAt) || nowTs,
+              tracks: parsedTaste.tracks || {},
+              artists: parsedTaste.artists || {},
+              recent: Array.isArray(parsedTaste.recent) ? parsedTaste.recent.slice(0, 120) : []
+            });
+          }
+        }
+      } catch {}
+
       await setDoc(
         userRef,
         sanitizeForFirestore({
-          likedSongs: this.likedSongs.map((t) => serializeTrack(t, { likedAt: t.likedAt || Date.now() })),
+          likedSongs: this.likedSongs.map((t) => serializeTrack(t, { likedAt: t.likedAt || nowTs })),
           playlists: this.playlists.map((pl) => ({
             ...pl,
             tracks: Array.isArray(pl?.tracks) ? pl.tracks.map((t) => serializeTrack(t)) : []
           })),
-          // FIFO: Persist strictly the latest 34 tracks to prevent database bloating
-          recentActivity: this.recentActivity.slice(0, 34).map((t) => serializeTrack(t, { playedAt: t.playedAt || Date.now() })),
+          recentActivity: this.recentActivity.slice(0, 50).map((t) => serializeTrack(t, { playedAt: t.playedAt || nowTs })),
+          ...(tasteProfilePayload ? { tasteProfile: tasteProfilePayload } : {}),
           lastUpdatedByDeviceId: getOrCreateDesktopDeviceId(),
-          updatedAt: Date.now()
+          updatedAt: nowTs
         }),
         { merge: true }
       );
@@ -427,15 +459,16 @@ class PlayerStore {
     return this.playlists.find((p) => p.id === playlistId) || null;
   }
 
-  createPlaylist(title, description = '') {
+  createPlaylist(title, description = '', extra = {}) {
     const trimmedTitle = (title || 'New Playlist').trim();
     const newPl = {
       id: `pl-${Date.now()}`,
       title: trimmedTitle,
-      description: description || 'Created on MELO Desktop',
+      description: description || 'Created on MUSE Desktop',
       cover: '',
       createdAt: Date.now(),
-      tracks: []
+      tracks: [],
+      ...(extra && typeof extra === 'object' ? extra : {})
     };
 
     this.playlists.unshift(newPl);
@@ -546,9 +579,9 @@ class PlayerStore {
       playedAt: Date.now()
     });
 
-    // FIFO: Keep strictly the last 34 tracks; older tracks beyond 34 are automatically removed
-    if (this.recentActivity.length > 34) {
-      this.recentActivity = this.recentActivity.slice(0, 34);
+    // FIFO: Keep strictly the last 50 tracks aligned with Mobile
+    if (this.recentActivity.length > 50) {
+      this.recentActivity = this.recentActivity.slice(0, 50);
     }
 
     this.save(STORAGE_KEYS.RECENT, this.recentActivity);

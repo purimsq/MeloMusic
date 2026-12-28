@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, ipcMain, session, nativeImage } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, session, nativeImage, Notification } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -132,8 +132,29 @@ function createWindow() {
   const cleanUA = defaultUA.replace(/Electron\/[0-9\.]+\s/, '');
   session.defaultSession.setUserAgent(cleanUA);
 
-  // Handle external link clicks safely in the user's default browser
+  // Handle external link clicks safely, while allowing internal Firebase auth popups
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    // If it's an internal auth popup (Firebase, about:blank), allow as an internal popup window with clean UA
+    if (
+      url.includes('/__/auth/') ||
+      url.includes('firebaseapp.com') ||
+      url === 'about:blank'
+    ) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 540,
+          height: 720,
+          autoHideMenuBar: true,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true
+          }
+        }
+      };
+    }
+
     if (url.startsWith('http:') || url.startsWith('https:')) {
       shell.openExternal(url);
     }
@@ -298,6 +319,35 @@ ipcMain.on('window:set-titlebar-overlay', (_event, options) => {
     } catch (e) {
       console.warn('Error setting titleBarOverlay:', e);
     }
+  }
+});
+
+ipcMain.on('app:show-notification', (_event, payload = {}) => {
+  try {
+    if (!Notification || !Notification.isSupported()) return;
+    const notifId = String(payload.notifId || '').trim();
+    const title = String(payload.title || 'MUSE').slice(0, 120);
+    const body = String(payload.body || '').slice(0, 260);
+    const iconPath = process.platform === 'win32'
+      ? path.join(__dirname, 'icon.ico')
+      : path.join(__dirname, 'icon.png');
+    const notif = new Notification({
+      title,
+      body,
+      icon: iconPath,
+      silent: false
+    });
+    notif.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('app:notification-clicked', { notifId });
+      }
+    });
+    notif.show();
+  } catch (err) {
+    console.warn('[Electron] Show notification notice:', err?.message || err);
   }
 });
 
