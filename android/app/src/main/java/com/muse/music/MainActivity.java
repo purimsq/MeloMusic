@@ -334,6 +334,8 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         appInForeground = false;
         super.onPause();
+        flushPlaybackSessionToStorage();
+        scheduleWebViewKeepAlive(true);
     }
 
     @Override
@@ -389,13 +391,6 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         } catch (Exception ignored) {}
-    }
-
-    @Override
-    public void onPause() {
-        super.onPause();
-        flushPlaybackSessionToStorage();
-        scheduleWebViewKeepAlive(true);
     }
 
     @Override
@@ -492,7 +487,7 @@ public class MainActivity extends BridgeActivity {
         return "{\"top\":" + topDp + ",\"bottom\":" + bottomDp + ",\"imeBottom\":" + imeDp + "}";
     }
 
-    private void keepWebViewAlive() {
+    public void keepWebViewAlive() {
         try {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
