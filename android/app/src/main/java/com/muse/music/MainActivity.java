@@ -48,6 +48,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -67,6 +69,7 @@ public class MainActivity extends BridgeActivity {
     private volatile int lastSafeTopDp = 0;
     private volatile int lastSafeBottomDp = 0;
     private volatile int lastImeBottomDp = 0;
+    private final ExecutorService innerTubeExecutor = Executors.newFixedThreadPool(4);
 
     public static void dispatchUpdateEvent(final JSONObject detail) {
         if (instance != null && instance.getBridge() != null && instance.getBridge().getWebView() != null) {
@@ -549,6 +552,9 @@ public class MainActivity extends BridgeActivity {
                 unregisterReceiver(screenOffReceiver);
             } catch (Exception e) {}
         }
+        try {
+            innerTubeExecutor.shutdownNow();
+        } catch (Exception ignored) {}
         instance = null;
         super.onDestroy();
     }
@@ -851,6 +857,31 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 e.printStackTrace();
             }
+        }
+
+        @JavascriptInterface
+        public void fetchInnerTubeAsync(final String reqId, final String endpoint, final String payloadJson) {
+            final MainActivity act = (context instanceof MainActivity) ? (MainActivity) context : MainActivity.getInstance();
+            if (act == null || act.innerTubeExecutor.isShutdown()) {
+                return;
+            }
+            act.innerTubeExecutor.execute(() -> {
+                String res = "";
+                try {
+                    res = fetchInnerTube(endpoint, payloadJson);
+                } catch (Exception ignored) {}
+                final String finalRes = res != null ? res : "";
+                final String safeId = JSONObject.quote(reqId != null ? reqId : "");
+                final String safeBody = JSONObject.quote(finalRes);
+                act.runOnUiThread(() -> {
+                    try {
+                        if (act.getBridge() != null && act.getBridge().getWebView() != null) {
+                            String js = "if(window.__museResolveInnerTube){window.__museResolveInnerTube(" + safeId + "," + safeBody + ");}";
+                            act.getBridge().getWebView().evaluateJavascript(js, null);
+                        }
+                    } catch (Exception ignored) {}
+                });
+            });
         }
 
         @JavascriptInterface

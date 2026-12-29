@@ -112,6 +112,9 @@ class AudioEngine {
     this._bufferShowTimer = null;
     this._loadingSafetyTimer = null;
     this._lastEnsurePlayAt = 0;
+    this._ytStallRecoveryCount = 0;
+    this._ytLastRecoveryAt = 0;
+    this._ytProgressBaselineOnStall = -1;
     this._ytMessageTime = null;
     this._ytMessageDuration = null;
     this._ytMessageUpdatedAt = 0;
@@ -1062,6 +1065,13 @@ class AudioEngine {
         const hasAdvanced = this._lastYtReportedTime < 0 || Math.abs(time - this._lastYtReportedTime) >= 0.02;
         if (hasAdvanced) {
           this._lastProgressAdvanceAt = Date.now();
+          if (this._bufferShowTimer && time > 0.05) {
+            clearTimeout(this._bufferShowTimer);
+            this._bufferShowTimer = null;
+          }
+          if (this._ytStallRecoveryCount > 0 && time - (this._ytProgressBaselineOnStall || 0) >= 0.8) {
+            this._ytStallRecoveryCount = 0;
+          }
           if (this.isLoadingTrack && time > 0.05) {
             this._trackStartedPlaying = true;
             this.isLoadingTrack = false;
@@ -1081,16 +1091,22 @@ class AudioEngine {
               track: this.currentTrack
             });
           }
-        } else if (ytState !== window.YT?.PlayerState?.PLAYING && (Date.now() - this._lastProgressAdvanceAt > 4000)) {
-          if (!this.isLoadingTrack) {
-            this.isLoadingTrack = true;
-            this.loadingReason = '';
-            this.notify('loadingChange', {
-              isLoading: true,
-              isOffline: false,
-              reason: '',
-              track: this.currentTrack
-            });
+        } else {
+          const stalledForMs = Date.now() - this._lastProgressAdvanceAt;
+          if (stalledForMs > 4000 && ytState !== window.YT?.PlayerState?.PLAYING) {
+            if (!this.isLoadingTrack) {
+              this.isLoadingTrack = true;
+              this.loadingReason = '';
+              this.notify('loadingChange', {
+                isLoading: true,
+                isOffline: false,
+                reason: '',
+                track: this.currentTrack
+              });
+            }
+          }
+          if (stalledForMs > 4500 && (this._ytStallRecoveryCount || 0) < 4 && Date.now() - (this._ytLastRecoveryAt || 0) > 4800) {
+            this._recoverYouTubeStall(time, ytState);
           }
         }
         this._lastYtReportedTime = time;
@@ -1143,6 +1159,96 @@ class AudioEngine {
       clearInterval(this.ytProgressInterval);
       this.ytProgressInterval = null;
     }
+  }
+
+  /**
+   * Multi-tier recovery when Android WebView YouTube IFrame stalls mid-track in BUFFERING / UNSTARTED / PAUSED.
+   */
+  async _recoverYouTubeStall(stalledTime = 0) {
+    if (
+      this.currentMode !== 'yt'
+      || !this.ytPlayer
+      || !this.isPlaying
+      || this.userRequestedPause
+      || !navigator.onLine
+      || this._isMixCrossfading
+    ) {
+      return;
+    }
+
+    const track = this.currentTrack;
+    const vid = track?.youtubeId;
+    if (!track || !vid) return;
+
+    const seq = this._loadSeq;
+    const resumeAt = Math.max(0, Math.floor(Number(stalledTime) || Number(this.currentTime) || 0));
+    const attempt = this._ytStallRecoveryCount || 0;
+    this._ytLastRecoveryAt = Date.now();
+    this._ytProgressBaselineOnStall = resumeAt;
+
+    if (attempt === 0) {
+      this._ytStallRecoveryCount = 1;
+      try {
+        if (typeof this.ytPlayer.seekTo === 'function') {
+          this.lastSeekTarget = { time: resumeAt, at: Date.now() + 900 };
+          this.ytPlayer.seekTo(resumeAt, true);
+        }
+        this.ytPlayer.playVideo?.();
+      } catch {}
+      return;
+    }
+
+    if (attempt === 1) {
+      this._ytStallRecoveryCount = 2;
+      this._ytExpectZeroUntil = 0;
+      this._ytTargetStartSec = resumeAt;
+      try {
+        this.lastSeekTarget = resumeAt > 0 ? { time: resumeAt, at: Date.now() + 1800 } : null;
+        this.ytPlayer.loadVideoById?.({ videoId: vid, startSeconds: resumeAt });
+        this.ytPlayer.playVideo?.();
+      } catch {}
+      return;
+    }
+
+    if (attempt === 2 && !this._retriedAlternateYt) {
+      this._ytStallRecoveryCount = 3;
+      this._retriedAlternateYt = true;
+      try {
+        const altId = await musicSearchService.resolveYouTubeVideoId(track, {
+          customQuery: `${track.title || ''} ${track.artist || ''} official audio`,
+          excludeId: vid
+        });
+        if (seq !== this._loadSeq || !this.isPlaying || this.userRequestedPause) return;
+        if (altId && typeof this.ytPlayer.loadVideoById === 'function') {
+          track.youtubeId = altId;
+          this._ytExpectZeroUntil = 0;
+          this._ytTargetStartSec = resumeAt;
+          this.lastSeekTarget = resumeAt > 0 ? { time: resumeAt, at: Date.now() + 1800 } : null;
+          this.ytPlayer.loadVideoById({ videoId: altId, startSeconds: resumeAt });
+          this.ytPlayer.playVideo?.();
+          return;
+        }
+      } catch {}
+    }
+
+    // Final release: never spin forever if stream cannot recover
+    this._ytStallRecoveryCount = 4;
+    if (track.audioUrl && this.audio) {
+      try {
+        this.currentMode = 'html5';
+        this.audio.src = track.audioUrl;
+        this.audio.loop = false;
+        this.audio.load();
+        await this.audio.play();
+        this.isLoadingTrack = false;
+        this.loadingReason = '';
+        this.notify('loadingChange', { isLoading: false, isOffline: false, reason: '', track });
+        return;
+      } catch {}
+    }
+    this.isLoadingTrack = false;
+    this.loadingReason = '';
+    this.notify('loadingChange', { isLoading: false, isOffline: false, reason: '', track });
   }
 
   updateMediaSessionPlaybackState(state) {
@@ -2030,6 +2136,9 @@ class AudioEngine {
     this._ytMessageUpdatedAt = 0;
     this._trackStartedPlaying = false;
     this._retriedAlternateYt = false;
+    this._ytStallRecoveryCount = 0;
+    this._ytLastRecoveryAt = 0;
+    this._ytProgressBaselineOnStall = -1;
     if (this._bufferShowTimer) {
       clearTimeout(this._bufferShowTimer);
       this._bufferShowTimer = null;
@@ -2294,9 +2403,6 @@ class AudioEngine {
         this.pendingResumeTime = 0;
         try {
           this.ytPlayer.loadVideoById({ videoId: youtubeId, startSeconds: startSec });
-          if (startSec === 0 && typeof this.ytPlayer.seekTo === 'function') {
-            this.ytPlayer.seekTo(0, true);
-          }
           this.ytPlayer.setVolume(Math.round((this.isMuted ? 0 : this.volume) * 100));
           if (this.isMuted) this.ytPlayer.mute();
           else this.ytPlayer.unMute();

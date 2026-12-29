@@ -1,6 +1,7 @@
 // Enterprise Live Music Search Service (Worldwide Catalog, Ad-Free YouTube Playback & Real Artist Face Portraits)
 import { DEFAULT_FALLBACK_COVER, SAMPLE_TRACKS } from '../data/samples.js';
 import { resolveApiUrl } from '../config/api.js';
+import { callAndroidInnerTube } from '../utils/androidInnerTube.js';
 import {
   parseDurationSec,
   isCompilationOrMegaMixTrack
@@ -58,21 +59,11 @@ function extractFirstVideoIdFromInnerTube(data, excludeId = null) {
 async function queryInnerTubeSearch(query) {
   const payload = { context: YT_INNERTUBE_CONTEXT, query };
 
-  // 1. Android Native Java Bridge (runs directly from device IP, zero Vercel bot-blocking)
-  if (typeof window !== 'undefined' && window.AndroidMusicBridge && typeof window.AndroidMusicBridge.fetchInnerTube === 'function') {
+  // 1. Android Native Java Bridge (runs off JS thread from device IP, zero bot-blocking)
+  if (typeof window !== 'undefined' && window.AndroidMusicBridge) {
     try {
-      const raw = await new Promise((resolve) => {
-        setTimeout(() => {
-          try {
-            resolve(window.AndroidMusicBridge.fetchInnerTube('search', JSON.stringify(payload)));
-          } catch (e) {
-            resolve('');
-          }
-        }, 0);
-      });
-      if (raw && raw.trim().startsWith('{')) {
-        return JSON.parse(raw);
-      }
+      const data = await callAndroidInnerTube('search', payload, 8000);
+      if (data) return data;
     } catch (e) {}
   }
 

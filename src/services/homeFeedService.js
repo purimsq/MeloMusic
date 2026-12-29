@@ -5,6 +5,7 @@ import { generateCuratedMixes } from '../data/mixGenerator.js';
 import { musicSearchService, isCompilationOrMegaMixTrack } from './musicSearchService.js';
 import { Storage } from './storage.js';
 import { tasteEngine } from './tasteEngine.js';
+import { callAndroidInnerTube } from '../utils/androidInnerTube.js';
 
 const YT_CLIENT_CONTEXT = {
   client: {
@@ -96,23 +97,11 @@ class HomeFeedService {
       ...body
     };
 
-    // 1. Native Android Java Bridge (zero CORS in APK, exact equivalent to Desktop Electron IPC)
-    if (typeof window !== 'undefined' && window.AndroidMusicBridge && typeof window.AndroidMusicBridge.fetchInnerTube === 'function') {
+    // 1. Native Android Java Bridge (non-blocking off JS thread, exact equivalent to Desktop Electron IPC)
+    if (typeof window !== 'undefined' && window.AndroidMusicBridge) {
       try {
-        const bridgePromise = new Promise((resolve) => {
-          setTimeout(() => {
-            try {
-              resolve(window.AndroidMusicBridge.fetchInnerTube(endpoint, JSON.stringify(payload)));
-            } catch (e) {
-              resolve('');
-            }
-          }, 0);
-        });
-        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(''), Math.max(timeoutMs + 2500, 9000)));
-        const raw = await Promise.race([bridgePromise, timeoutPromise]);
-        if (raw && raw.trim().startsWith('{')) {
-          return JSON.parse(raw);
-        }
+        const parsed = await callAndroidInnerTube(endpoint, payload, Math.max(timeoutMs + 2500, 9000));
+        if (parsed) return parsed;
       } catch (err) {
         console.warn(`[InnerTube Android] error on ${endpoint}:`, err);
       }

@@ -17,10 +17,10 @@ export const DEFAULT_CONFETTI_GIF_URL =
 
 export function generateUpdateEmail({
   name = 'Music Lover',
-  androidVersion = '1.0.13',
+  androidVersion = '1.0.14',
   desktopVersion = '1.0.6',
-  androidReleaseUrl = 'https://github.com/purimsq/MeloMusic/releases/tag/android-v1.0.13',
-  androidDownloadUrl = 'https://github.com/purimsq/MeloMusic/releases/download/android-v1.0.13/MUSE-Android-v1.0.13.apk',
+  androidReleaseUrl = 'https://github.com/purimsq/MeloMusic/releases/tag/android-v1.0.14',
+  androidDownloadUrl = 'https://github.com/purimsq/MeloMusic/releases/download/android-v1.0.14/MUSE-Android-v1.0.14.apk',
   desktopReleaseUrl = 'https://github.com/purimsq/MeloMusic/releases/tag/v1.0.6',
   desktopDownloadUrl = 'https://github.com/purimsq/MeloMusic/releases/download/v1.0.6/MUSE-Setup-1.0.6.exe',
   allReleasesUrl = 'https://github.com/purimsq/MeloMusic/releases',
